@@ -1,6 +1,6 @@
 # Provider Demo
 
-This walkthrough demonstrates the implemented multi-domain provider suite across all 9 required G-004 domains (`power`, `emergency`, `public`, `transport`, `bridges`, `water`, `gas`, `sewer`, `industrial`) for the `rybnik_35km` AOI in three to five minutes. It uses an operator-provisioned Rybnik snapshot plus offline fixtures; it does not require live Overpass or WMS access. The full snapshot is intentionally not committed to Git.
+This walkthrough demonstrates the implemented multi-domain provider suite across all 9 required domains (`power`, `emergency`, `public`, `transport`, `bridges`, `water`, `gas`, `sewer`, `industrial`) for the `rybnik_35km` AOI in three to five minutes. It uses an operator-provisioned Rybnik snapshot plus offline fixtures; it does not require live Overpass or WMS access. The full snapshot is intentionally not committed to Git.
 
 The current release produces a provider-compatible export for Steel Sentinel v2. Loading that export in the Steel Sentinel v2 repository remains separate integration work.
 
@@ -44,11 +44,12 @@ The bundle remains ignored by Git under `.local-demo-bundle/`. A partial cache
 is still readable for development, but the preview shows an explicit warning
 listing its missing primary domains.
 
-The public VPS intentionally uses a different policy: it exposes one clearly
-labelled, server-defined Rybnik-gmina preparation through
-`POST /api/aoi/demo-acquisitions/rybnik_gmina_demo`. It does not accept a
-visitor's coordinates, PRG selection, profile list or refresh flag. Inspect
-`GET /api/aoi/runtime-capabilities` before integrating either mode.
+The public VPS intentionally uses a stricter policy (`MDQ_RUNTIME_MODE=demo_fixed_aoi`):
+it exposes `POST /api/aoi/demo-acquisitions/rybnik_gmina_demo` for a server-validated
+point/radius (up to 10 km wholly inside Poland) or one-county PRG selection across
+any subset of the 11 advertised domains, without allowing force refresh or generic
+runtime endpoints. Inspect `GET /api/aoi/runtime-capabilities` before integrating
+either mode.
 
 To record reproducible API, PMTiles and fixture-worker delivery metrics, leave
 this API running and execute the following in a second terminal:

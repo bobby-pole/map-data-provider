@@ -201,15 +201,13 @@ must stay within the viewport and retain a visible close control.
    do not invent a disconnected visual language.
 4. Implement the smallest coherent change, including closed, loading, empty,
    error, focus, and selected states relevant to the interaction.
-5. Run the affected checks (`npm run lint`, `npm test`, and `npm run build` for
+5. Run the affected checks (`pnpm run lint`, `pnpm test`, and `pnpm run build` for
    frontend changes) and inspect a rendered state when the required API is
    available.
-6. Record visual QA in the local QA log. A build or screenshot alone is not a
-   visual sign-off; detailed QA notes are project-operating context, not public
-   product documentation.
+6. Verify the rendered UI before sign-off; a passing build or static screenshot
+   alone is not a visual review.
 7. Update this file when the change alters a durable rule, token, layout
-   pattern, or interaction ownership. Use `docs/local/DECISIONS.md` as well
-   only when the decision changes the wider product or architecture baseline.
+   pattern, or interaction ownership.
 
 ## Non-goals
 

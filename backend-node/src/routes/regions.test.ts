@@ -1,0 +1,170 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
+import request from "supertest";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { createApp } from "../app.js";
+
+const tempDirs: string[] = [];
+
+async function createTempRegionsFixture(): Promise<string> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "mdq-regions-test-"));
+  tempDirs.push(root);
+
+  const regionDir = path.join(root, "slaskie");
+  await mkdir(regionDir, { recursive: true });
+
+  const pmtilesBytes = Buffer.from("PMTiles\x03slaskie-regional-test-archive-bytes");
+  const nodesBytes = Buffer.from("PAR1mock-nodes-parquetPAR1");
+  const edgesBytes = Buffer.from("PAR1mock-edges-parquetPAR1");
+
+  await writeFile(path.join(regionDir, "slaskie_infra.pmtiles"), pmtilesBytes);
+  await writeFile(path.join(regionDir, "slaskie_nodes.parquet"), nodesBytes);
+  await writeFile(path.join(regionDir, "slaskie_edges.parquet"), edgesBytes);
+
+  const sha = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
+
+  const manifest = {
+    schema_version: "regional_manifest/v1",
+    pmtiles_schema: "regional_v1",
+    region_id: "slaskie",
+    version: "2026-11-30T12:00:00Z",
+    generated_at: "2026-11-30T12:00:00Z",
+    bbox: [18.03, 49.39, 19.97, 51.1],
+    source_registry_id: "openstreetmap",
+    source: "openstreetmap",
+    source_confidence: "medium",
+    attribution: "© OpenStreetMap contributors",
+    license: "ODbL-1.0",
+    artifacts: {
+      pmtiles: {
+        path: "slaskie_infra.pmtiles",
+        url: "/api/regions/slaskie/pmtiles",
+        sha256: sha(pmtilesBytes),
+        size_bytes: pmtilesBytes.length,
+      },
+      nodes: {
+        path: "slaskie_nodes.parquet",
+        url: "/api/regions/slaskie/artifacts/slaskie_nodes.parquet",
+        sha256: sha(nodesBytes),
+        size_bytes: nodesBytes.length,
+        row_count: 10,
+      },
+      edges: {
+        path: "slaskie_edges.parquet",
+        url: "/api/regions/slaskie/artifacts/slaskie_edges.parquet",
+        sha256: sha(edgesBytes),
+        size_bytes: edgesBytes.length,
+        row_count: 5,
+      },
+    },
+    pmtiles_layers: [
+      {
+        source_layer: "power_lines",
+        domain: "power",
+        geometry: "line",
+        min_zoom: 5,
+        max_zoom: 14,
+        presentation_only: false,
+        feature_count: 5,
+      },
+    ],
+  };
+
+  await writeFile(path.join(regionDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+  return root;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+describe("GET /api/regions", () => {
+  it("lists available regional manifests and serves manifest JSON", async () => {
+    const regionsRoot = await createTempRegionsFixture();
+    const app = createApp({ regionDataPaths: { regionsRoot } });
+
+    const listRes = await request(app).get("/api/regions");
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.response_version).toBe("provider_region_list/v1");
+    expect(listRes.body.regions).toHaveLength(1);
+    expect(listRes.body.regions[0].region_id).toBe("slaskie");
+
+    const manifestRes = await request(app).get("/api/regions/slaskie/manifest");
+    expect(manifestRes.status).toBe(200);
+    expect(manifestRes.body.schema_version).toBe("regional_manifest/v1");
+    expect(manifestRes.body.pmtiles_schema).toBe("regional_v1");
+    expect(manifestRes.body.source_registry_id).toBe("openstreetmap");
+    expect(manifestRes.body.license).toBe("ODbL-1.0");
+  });
+
+  it("supports HEAD, HTTP Range 206, 304 ETag, 416, and CORS on /api/regions/:regionId/pmtiles", async () => {
+    const regionsRoot = await createTempRegionsFixture();
+    const app = createApp({ regionDataPaths: { regionsRoot } });
+
+    const headRes = await request(app).head("/api/regions/slaskie/pmtiles");
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers["accept-ranges"]).toBe("bytes");
+    expect(headRes.headers["access-control-allow-origin"]).toBe("*");
+    expect(Number(headRes.headers["content-length"])).toBeGreaterThan(0);
+
+    const rangeRes = await request(app)
+      .get("/api/regions/slaskie/pmtiles")
+      .set("Range", "bytes=0-6");
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers["accept-ranges"]).toBe("bytes");
+    expect(rangeRes.headers["content-range"]).toMatch(/^bytes 0-6\/\d+$/);
+    expect(rangeRes.headers["access-control-allow-origin"]).toBe("*");
+    expect(rangeRes.text).toBe("PMTiles");
+
+    const notModifiedRes = await request(app)
+      .get("/api/regions/slaskie/pmtiles")
+      .set("If-None-Match", rangeRes.headers.etag ?? "");
+    expect(notModifiedRes.status).toBe(304);
+
+    const badRangeRes = await request(app).get("/api/regions/slaskie/pmtiles");
+    expect(badRangeRes.status).toBe(416);
+  });
+
+  it("exempts GET and HEAD /api/regions/:regionId/pmtiles from rate limiting", async () => {
+    const regionsRoot = await createTempRegionsFixture();
+    const app = createApp({
+      regionDataPaths: { regionsRoot },
+      rateLimitOptions: { windowMs: 60_000, maxRequests: 2 },
+    });
+
+    for (let i = 0; i < 5; i += 1) {
+      const headRes = await request(app).head("/api/regions/slaskie/pmtiles");
+      expect(headRes.status).toBe(200);
+      const tileRes = await request(app)
+        .get("/api/regions/slaskie/pmtiles")
+        .set("Range", "bytes=0-3");
+      expect(tileRes.status).toBe(206);
+    }
+
+    // Normal API routes are still rate-limited after 2 requests
+    expect((await request(app).get("/api/regions")).status).toBe(200);
+    expect((await request(app).get("/api/regions")).status).toBe(200);
+    expect((await request(app).get("/api/regions")).status).toBe(429);
+  });
+
+  it("serves parquet artifacts and blocks path-traversal attempts", async () => {
+    const regionsRoot = await createTempRegionsFixture();
+    const app = createApp({ regionDataPaths: { regionsRoot } });
+
+    const nodesRes = await request(app).get("/api/regions/slaskie/artifacts/slaskie_nodes.parquet");
+    expect(nodesRes.status).toBe(200);
+    expect(nodesRes.headers["content-type"]).toContain("application/vnd.apache.parquet");
+
+    const traversalRes = await request(app).get(
+      "/api/regions/slaskie/artifacts/..%2F..%2Fpackage.json",
+    );
+    expect(traversalRes.status).toBe(422);
+
+    const unknownRes = await request(app).get("/api/regions/slaskie/artifacts/secret.parquet");
+    expect(unknownRes.status).toBe(404);
+  });
+});

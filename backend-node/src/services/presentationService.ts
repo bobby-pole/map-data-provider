@@ -32,6 +32,7 @@ import {
   isMissingFile,
   notFound,
   packDirectoryName,
+  parseSingleByteRange,
   projectRoot,
   ProviderDataError,
   type ProviderDataPaths,
@@ -154,7 +155,7 @@ export async function getMapPresentationArchiveRange(
   archiveInfo?: MapPresentationArchiveInfo,
 ): Promise<MapPresentationArchiveRange> {
   const archive = archiveInfo ?? (await getMapPresentationArchiveInfo(aoiId, domain, dataPaths));
-  const range = parseSingleRange(rangeHeader, archive.totalSize);
+  const range = parseSingleByteRange(rangeHeader, archive.totalSize, "Map presentation archive");
   const handle = await open(archive.archivePath, "r");
   try {
     const bytes = Buffer.alloc(range.end - range.start + 1);
@@ -483,33 +484,4 @@ async function validatedMapPresentation(
     });
   }
   return { presentation, archivePath, manifest, packRoot };
-}
-
-function parseSingleRange(
-  rangeHeader: string | undefined,
-  totalSize: number,
-): { start: number; end: number } {
-  const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader ?? "");
-  if (!match) {
-    throw new ProviderDataError(
-      "invalid_request",
-      "Map presentation archive requires one valid bytes range.",
-    );
-  }
-  const start = Number(match[1]);
-  const requestedEnd = match[2] ? Number(match[2]) : totalSize - 1;
-  const end = Math.min(requestedEnd, totalSize - 1);
-  if (
-    !Number.isSafeInteger(start) ||
-    !Number.isSafeInteger(end) ||
-    start < 0 ||
-    start >= totalSize ||
-    end < start
-  ) {
-    throw new ProviderDataError(
-      "invalid_request",
-      "Map presentation byte range is not satisfiable.",
-    );
-  }
-  return { start, end };
 }

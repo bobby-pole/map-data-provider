@@ -8,15 +8,18 @@ import { createSecurityHeadersMiddleware } from "./middleware/securityHeaders.js
 import { createAoiRouter } from "./routes/aoi.js";
 import { createDeliveryMetricsRouter } from "./routes/deliveryMetrics.js";
 import { healthRouter } from "./routes/health.js";
+import { createRegionsRouter } from "./routes/regions.js";
 import type { DeliveryMetricsPaths } from "./services/deliveryMetricsService.js";
 import type { IssueStorePaths } from "./services/issueReviewService.js";
 import type { ProviderDataPaths } from "./services/providerDataService.js";
+import type { RegionDataPaths } from "./services/regionalService.js";
 import type { RuntimeAcquisitionPolicy } from "./services/runtimeAcquisitionPolicy.js";
 import type { ProviderRuntimeJob, ProviderRuntimeRequest } from "./types/provider.js";
 
 export function createApp(options?: {
   issueStorePaths?: IssueStorePaths;
   providerDataPaths?: ProviderDataPaths;
+  regionDataPaths?: RegionDataPaths;
   deliveryMetricsPaths?: DeliveryMetricsPaths;
   runtimePolicy?: RuntimeAcquisitionPolicy;
   runtimeJobSubmitter?: (runtimeRequest: ProviderRuntimeRequest) => ProviderRuntimeJob;
@@ -37,17 +40,22 @@ export function createApp(options?: {
     "/api",
     createRateLimiter({
       ...options?.rateLimitOptions,
-      skipRequestCount: (request) =>
-        options?.rateLimitOptions?.skipRequestCount?.(request) === true ||
-        (request.method === "GET" &&
-          /^\/api\/aoi\/[^/]+\/presentations\/[^/]+\/archive$/.test(
-            request.originalUrl.split("?", 1)[0] ?? "",
-          )),
+      skipRequestCount: (request) => {
+        const pathname = request.originalUrl.split("?", 1)[0] ?? "";
+        return (
+          options?.rateLimitOptions?.skipRequestCount?.(request) === true ||
+          (request.method === "GET" &&
+            /^\/api\/aoi\/[^/]+\/presentations\/[^/]+\/archive$/.test(pathname)) ||
+          ((request.method === "GET" || request.method === "HEAD") &&
+            /^\/api\/regions\/[^/]+\/pmtiles$/.test(pathname))
+        );
+      },
     }),
   );
   app.use("/api", healthRouter);
   app.use("/api/metrics", createDeliveryMetricsRouter(options?.deliveryMetricsPaths));
   app.use("/api/aoi", createAoiRouter(options));
+  app.use("/api/regions", createRegionsRouter(options));
 
   const staticDir = options?.staticDir ?? process.env.STATIC_DIR;
   if (staticDir && fs.existsSync(staticDir)) {

@@ -173,3 +173,27 @@ export function validatePackProvenance(
     );
   }
 }
+
+export function parseSingleByteRange(
+  rangeHeader: string | undefined,
+  totalSize: number,
+  label = "Archive",
+): { start: number; end: number } {
+  const match = /^bytes=(\d+)-(\d*)$/.exec(rangeHeader ?? "");
+  if (!match) {
+    throw new ProviderDataError("invalid_request", `${label} requires one valid bytes range.`);
+  }
+  const start = Number(match[1]);
+  const requestedEnd = match[2] ? Number(match[2]) : totalSize - 1;
+  const end = Math.min(requestedEnd, totalSize - 1);
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    start >= totalSize ||
+    end < start
+  ) {
+    throw new ProviderDataError("invalid_request", `${label} byte range is not satisfiable.`);
+  }
+  return { start, end };
+}

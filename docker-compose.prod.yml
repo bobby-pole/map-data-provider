@@ -16,6 +16,7 @@ services:
       - MDQ_PREPARED_ROOT=/app/data/prepared
       - MDQ_REVIEW_ROOT=/app/data/reviews
       - MDQ_RUNTIME_ROOT=/app/data/runtime
+      - MDQ_REGIONS_ROOT=/app/data/regions
       - MDQ_BUNDLE_SOURCE=/app/data/bundle/rybnik_35km
       - MDQ_REQUIRE_DEMO_BUNDLE=true
       - MDQ_DEMO_BUNDLE_ID=${MDQ_DEMO_BUNDLE_ID:?MDQ_DEMO_BUNDLE_ID must identify the provisioned demo bundle}
@@ -23,6 +24,7 @@ services:
       - ./data/prepared:/app/data/prepared
       - ./data/reviews:/app/data/reviews
       - ./data/runtime:/app/data/runtime
+      - ./data/regions:/app/data/regions:ro
       - ./data/bundle/rybnik_35km:/app/data/bundle/rybnik_35km:ro
     restart: unless-stopped
     logging:

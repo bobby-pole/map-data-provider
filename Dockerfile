@@ -36,6 +36,7 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \
+    libsqlite3-0 \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv for Python environment management (pinned version)
@@ -99,7 +100,7 @@ USER appuser
 WORKDIR /app/backend
 # Keep this in the final, non-root image: it executes the already prepared
 # virtualenv directly, avoiding another uv interpreter-resolution step.
-RUN /app/backend/.venv/bin/python -c "from geo_pipeline.aoi_runtime import administrative_catalog, preflight_runtime_request; assert len(administrative_catalog()['units']) == 2875; assert preflight_runtime_request({'aoi': {'type': 'point_radius', 'longitude': 18.55, 'latitude': 50.1, 'radius_m': 1000}, 'profiles': ['power']})['status'] == 'ready'"
+RUN /app/backend/.venv/bin/python -c "import sqlite3; from geo_pipeline.aoi_runtime import administrative_catalog, preflight_runtime_request; assert len(administrative_catalog()['units']) == 2875; assert preflight_runtime_request({'aoi': {'type': 'point_radius', 'longitude': 18.55, 'latitude': 50.1, 'radius_m': 1000}, 'profiles': ['power']})['status'] == 'ready'"
 WORKDIR /app
 EXPOSE 3001
 

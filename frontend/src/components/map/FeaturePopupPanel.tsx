@@ -49,9 +49,16 @@ export function FeaturePopupPanel({
     ...asStringRecord(properties.source_attributes),
   };
   const sourceId = typeof properties.source_id === "string" ? properties.source_id : "";
-  const sourceLink = /^((node|way|relation)\/\d+)$/.test(sourceId)
-    ? `https://www.openstreetmap.org/${sourceId}`
-    : null;
+  const regionalOsmMatch =
+    typeof properties.id === "string"
+      ? /^osm:(node|way|relation):(\d+)$/.exec(properties.id)
+      : null;
+  const osmPath = /^((node|way|relation)\/\d+)$/.test(sourceId)
+    ? sourceId
+    : regionalOsmMatch
+      ? `${regionalOsmMatch[1]}/${regionalOsmMatch[2]}`
+      : null;
+  const sourceLink = osmPath ? `https://www.openstreetmap.org/${osmPath}` : null;
 
   const roadClass =
     typeof properties.road_class === "string"
@@ -59,19 +66,29 @@ export function FeaturePopupPanel({
       : typeof tags.highway === "string"
         ? tags.highway
         : undefined;
-  const rawVoltage = properties.voltage_label ?? tags.voltage;
+  const rawVoltage = properties.voltage_label ?? properties.voltage ?? tags.voltage;
   const voltageLabel =
     typeof rawVoltage === "string" || typeof rawVoltage === "number"
       ? formatVoltage(String(rawVoltage))
       : "voltage unknown";
-  const assetType = typeof properties.asset_type === "string" ? properties.asset_type : "feature";
+  const assetType =
+    typeof properties.asset_type === "string"
+      ? properties.asset_type
+      : typeof properties.node_type === "string"
+        ? properties.node_type
+        : "feature";
   const featureName =
     typeof properties.name === "string"
       ? properties.name
       : typeof tags.name === "string"
         ? tags.name
         : details.title;
-  const operatorOrSource = typeof tags.operator === "string" ? tags.operator : details.source;
+  const operatorOrSource =
+    typeof properties.operator === "string"
+      ? properties.operator
+      : typeof tags.operator === "string"
+        ? tags.operator
+        : details.source;
 
   const classification =
     properties.domain === "power"

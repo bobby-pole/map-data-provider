@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
-import shutil
-import subprocess
 import tempfile
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -32,16 +28,25 @@ from geo_pipeline.domains.sewer import category_for_osm_feature as sewer_categor
 from geo_pipeline.domains.telecom import category_for_osm_feature as telecom_category
 from geo_pipeline.domains.transport import category_for_osm_feature as transport_category
 from geo_pipeline.domains.water import category_for_osm_feature as water_category
-from geo_pipeline.source_registry import load_source_registry
+from geo_pipeline.regional_pbf import (
+    OSM_ATTRIBUTION,
+    OSM_LICENSE,
+    OSM_SOURCE_CONFIDENCE,
+    OSM_SOURCE_NAME,
+    OSM_SOURCE_REGISTRY_ID,
+    REGION_PRESETS,
+    RegionalOsmFeature,
+    assert_osm_registry_eligible,
+    load_pbf_features,
+    resolve_pbf_input,
+    run_tippecanoe,
+    sha256_file,
+    stream_pbf_features,
+)
 
 REGIONAL_MANIFEST_SCHEMA_VERSION = "regional_manifest/v1"
 PMTILES_SCHEMA_VERSION = "regional_v1"
-
-OSM_SOURCE_REGISTRY_ID = "openstreetmap"
-OSM_SOURCE_NAME = "openstreetmap"
-OSM_SOURCE_CONFIDENCE = "medium"
-OSM_ATTRIBUTION = "© OpenStreetMap contributors"
-OSM_LICENSE = "ODbL-1.0"
+DEFAULT_PARQUET_BATCH_SIZE = 50_000
 
 CORE_REGIONAL_DOMAINS: tuple[str, ...] = (
     "power",
@@ -66,6 +71,32 @@ CRITICAL_DOMAINS = frozenset({"power", "emergency", "water", "gas", "district_he
 POWER_LINE_VALUES = frozenset({"line", "minor_line", "cable"})
 POWER_ASSET_VALUES = frozenset({"substation", "plant", "generator", "transformer", "switch"})
 POWER_SUPPORT_VALUES = frozenset({"tower", "pole", "portal", "utility_pole"})
+
+REGIONAL_RELEVANT_TAG_KEYS: tuple[str, ...] = (
+    "aeroway",
+    "amenity",
+    "bridge",
+    "building",
+    "cable",
+    "communication",
+    "emergency",
+    "generator:output:heat",
+    "generator:source",
+    "healthcare",
+    "highway",
+    "industrial",
+    "landuse",
+    "man_made",
+    "military",
+    "office",
+    "pipeline",
+    "plant:output:heat",
+    "plant:source",
+    "power",
+    "railway",
+    "telecom",
+    "waterway",
+)
 
 REGIONAL_LAYER_SPECS: dict[str, tuple[str, bool, int, int]] = {
     "power_lines": ("power", False, 5, 14),
@@ -134,37 +165,30 @@ EDGES_SCHEMA = pa.schema(
     ]
 )
 
-
-@dataclass(frozen=True)
-class RegionalOsmFeature:
-    """Normalized OSM element ready for regional classification."""
-
-    osm_type: str
-    osm_id: int | str
-    tags: dict[str, Any]
-    geometry: BaseGeometry
-
-    @property
-    def stable_id(self) -> str:
-        return f"osm:{self.osm_type}:{self.osm_id}"
-
-
-def _sha256_file(file_path: Path) -> str:
-    digest = hashlib.sha256()
-    with file_path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _assert_osm_registry_eligible() -> None:
-    registry = load_source_registry()
-    sources = {entry["id"]: entry for entry in registry.get("sources", [])}
-    osm_entry = sources.get(OSM_SOURCE_REGISTRY_ID)
-    if not osm_entry:
-        raise ValueError("Source registry does not contain 'openstreetmap'.")
-    if osm_entry.get("distribution", {}).get("public_export") != "allowed":
-        raise ValueError("Source 'openstreetmap' is not eligible for public export.")
+__all__ = [
+    "CORE_REGIONAL_DOMAINS",
+    "CRITICAL_DOMAINS",
+    "DEFAULT_PARQUET_BATCH_SIZE",
+    "EDGES_SCHEMA",
+    "NODES_SCHEMA",
+    "OSM_ATTRIBUTION",
+    "OSM_LICENSE",
+    "OSM_SOURCE_CONFIDENCE",
+    "OSM_SOURCE_NAME",
+    "OSM_SOURCE_REGISTRY_ID",
+    "PHYSICAL_EDGE_DOMAINS",
+    "PMTILES_SCHEMA_VERSION",
+    "REGIONAL_LAYER_SPECS",
+    "REGIONAL_MANIFEST_SCHEMA_VERSION",
+    "REGION_PRESETS",
+    "RegionalOsmFeature",
+    "build_regional_bundle",
+    "build_regional_bundle_from_pbf",
+    "is_relevant_regional_tags",
+    "load_pbf_features",
+    "main",
+    "run_tippecanoe",
+]
 
 
 def _classify_power(tags: dict[str, Any], geom_type: str) -> tuple[str, str] | None:
@@ -178,6 +202,16 @@ def _classify_power(tags: dict[str, Any], geom_type: str) -> tuple[str, str] | N
     if power_tag in POWER_ASSET_VALUES:
         return "power_assets", power_tag
     return None
+
+
+def is_relevant_regional_tags(tags: dict[str, Any]) -> bool:
+    """Fast tag-only pre-filter used while streaming `.osm.pbf` before WKB decoding."""
+
+    power_tag = tags.get("power")
+    if isinstance(power_tag, str) and power_tag not in POWER_SUPPORT_VALUES:
+        if power_tag in POWER_LINE_VALUES or power_tag in POWER_ASSET_VALUES:
+            return True
+    return any(classifier(tags) is not None for _, classifier in _DOMAIN_CLASSIFIERS)
 
 
 def _classify_feature(
@@ -254,128 +288,73 @@ def _coord_key(lon: float, lat: float) -> tuple[float, float]:
     return (round(lon, 6), round(lat, 6))
 
 
-def load_pbf_features(pbf_path: Path) -> list[RegionalOsmFeature]:
-    """Read OSM features from a regional `.osm.pbf` file using pyosmium."""
+class _StreamingRegionalWriter:
+    """Memory-bounded streaming accumulator for regional GeoJSONL + Parquet artifacts."""
 
-    try:
-        import osmium
-    except ImportError as exc:
-        raise RuntimeError(
-            "pyosmium ('osmium') is required to parse .osm.pbf files. "
-            "Install it in an offline ETL environment (e.g. `uv pip install osmium`)."
-        ) from exc
+    def __init__(
+        self,
+        *,
+        region_id: str,
+        output_dir: Path,
+        stage_root: Path,
+        batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
+    ) -> None:
+        self.region_id = region_id
+        self.output_dir = output_dir
+        self.stage_root = stage_root
+        self.batch_size = max(1, batch_size)
 
-    wkb_factory = osmium.geom.WKBFactory()
-    collected: list[RegionalOsmFeature] = []
+        self.nodes_path = output_dir / f"{region_id}_nodes.parquet"
+        self.edges_path = output_dir / f"{region_id}_edges.parquet"
+        self.pmtiles_path = output_dir / f"{region_id}_infra.pmtiles"
+        self.edge_spool_path = stage_root / "edge_candidates.jsonl"
 
-    class _Handler(osmium.SimpleHandler):
-        def node(self, n: Any) -> None:
-            if not n.tags:
-                return
-            tags = {tag.k: tag.v for tag in n.tags}
-            geom = wkb.loads(bytes.fromhex(wkb_factory.create_point(n)))
-            collected.append(RegionalOsmFeature("node", n.id, tags, geom))
+        self._nodes_writer = pq.ParquetWriter(self.nodes_path, NODES_SCHEMA, compression="zstd")
+        self._edge_spool_handle: IO[str] = self.edge_spool_path.open("w", encoding="utf-8")
+        self._layer_handles: dict[str, IO[str]] = {}
+        self.layer_files: dict[str, Path] = {}
+        self.layer_counts: dict[str, int] = {}
+        self.layer_geom_types: dict[str, set[str]] = {}
 
-        def way(self, w: Any) -> None:
-            if not w.tags or len(w.nodes) < 2:
-                return
-            tags = {tag.k: tag.v for tag in w.tags}
-            try:
-                if w.is_closed() and len(w.nodes) >= 4 and tags.get("area") != "no":
-                    geom = wkb.loads(bytes.fromhex(wkb_factory.create_multipolygon(w)))
-                else:
-                    geom = wkb.loads(bytes.fromhex(wkb_factory.create_linestring(w)))
-            except Exception:
-                return
-            collected.append(RegionalOsmFeature("way", w.id, tags, geom))
+        self._node_batch: list[dict[str, Any]] = []
+        self.node_count = 0
+        self.edge_count = 0
+        self.node_coord_index: dict[tuple[str, tuple[float, float]], str] = {}
 
-        def area(self, a: Any) -> None:
-            if a.from_way() or not a.tags:
-                return
-            tags = {tag.k: tag.v for tag in a.tags}
-            try:
-                geom = wkb.loads(bytes.fromhex(wkb_factory.create_multipolygon(a)))
-            except Exception:
-                return
-            collected.append(RegionalOsmFeature("relation", a.orig_id(), tags, geom))
+        self.min_lon = float("inf")
+        self.min_lat = float("inf")
+        self.max_lon = float("-inf")
+        self.max_lat = float("-inf")
 
-    handler = _Handler()
-    handler.apply_file(str(pbf_path), locations=True, idx="flex_mem")
-    return collected
+    def _layer_handle(self, source_layer: str) -> IO[str]:
+        handle = self._layer_handles.get(source_layer)
+        if handle is None:
+            geojsonl_path = self.stage_root / f"{source_layer}.geojsonl"
+            handle = geojsonl_path.open("w", encoding="utf-8")
+            self._layer_handles[source_layer] = handle
+            self.layer_files[source_layer] = geojsonl_path
+            self.layer_counts[source_layer] = 0
+        return handle
 
+    def _flush_nodes(self) -> None:
+        if not self._node_batch:
+            return
+        self._nodes_writer.write_table(pa.Table.from_pylist(self._node_batch, schema=NODES_SCHEMA))
+        self._node_batch.clear()
 
-def run_tippecanoe(
-    *,
-    layer_files: dict[str, Path],
-    output_pmtiles: Path,
-    min_zoom: int = 5,
-    max_zoom: int = 14,
-) -> None:
-    """Invoke tippecanoe to build a single regional_v1 PMTiles archive."""
-
-    tippecanoe_bin = shutil.which("tippecanoe")
-    if tippecanoe_bin is None:
-        raise RuntimeError(
-            "tippecanoe binary is required to build regional PMTiles archives. "
-            "Install tippecanoe in your offline ETL environment."
-        )
-
-    command = [
-        tippecanoe_bin,
-        "-o",
-        str(output_pmtiles),
-        "--force",
-        f"--minimum-zoom={min_zoom}",
-        f"--maximum-zoom={max_zoom}",
-        "--drop-densest-as-needed",
-        "--extend-zooms-if-still-dropping",
-        "--attribution",
-        OSM_ATTRIBUTION,
-    ]
-    for source_layer, geojsonl_path in sorted(layer_files.items()):
-        command.extend(["-L", f"{source_layer}:{geojsonl_path}"])
-
-    subprocess.run(command, check=True, capture_output=True, text=True)
-
-
-def build_regional_bundle(
-    *,
-    region_id: str,
-    features: Iterable[RegionalOsmFeature],
-    output_dir: Path,
-    tippecanoe_runner: Callable[..., None] | None = None,
-    generated_at: str | None = None,
-) -> dict[str, Any]:
-    """Generate `{region}_infra.pmtiles`, `{region}_nodes.parquet`, `{region}_edges.parquet`, and `manifest.json`."""
-
-    _assert_osm_registry_eligible()
-    output_dir.mkdir(parents=True, exist_ok=True)
-    timestamp = generated_at or datetime.now(UTC).isoformat().replace("+00:00", "Z")
-
-    layer_features: dict[str, list[dict[str, Any]]] = {}
-    layer_geom_types: dict[str, set[str]] = {}
-    node_rows: list[dict[str, Any]] = []
-    edge_candidates: list[tuple[RegionalOsmFeature, str, str, Any]] = []
-    node_coord_index: dict[tuple[str, tuple[float, float]], str] = {}
-
-    min_lon = float("inf")
-    min_lat = float("inf")
-    max_lon = float("-inf")
-    max_lat = float("-inf")
-
-    for feature in features:
+    def consume(self, feature: RegionalOsmFeature) -> None:
         if feature.geometry.is_empty:
-            continue
+            return
         classified = _classify_feature(feature)
         if classified is None:
-            continue
+            return
         source_layer, domain, node_type, presentation_only = classified
         stable_id = feature.stable_id
         bounds = feature.geometry.bounds
-        min_lon = min(min_lon, bounds[0])
-        min_lat = min(min_lat, bounds[1])
-        max_lon = max(max_lon, bounds[2])
-        max_lat = max(max_lat, bounds[3])
+        self.min_lon = min(self.min_lon, bounds[0])
+        self.min_lat = min(self.min_lat, bounds[1])
+        self.max_lon = max(self.max_lon, bounds[2])
+        self.max_lat = max(self.max_lat, bounds[3])
 
         tags = feature.tags
         props_json = json.dumps(tags, ensure_ascii=False, sort_keys=True)
@@ -389,23 +368,41 @@ def build_regional_bundle(
                 "name": tags.get("name"),
                 "voltage": tags.get("voltage"),
                 "operator": tags.get("operator"),
+                "osm_id": str(feature.osm_id),
                 "presentation_only": presentation_only,
                 "source": OSM_SOURCE_NAME,
                 "source_confidence": OSM_SOURCE_CONFIDENCE,
             },
             "geometry": mapping(feature.geometry),
         }
-        layer_features.setdefault(source_layer, []).append(geojson_feature)
-        layer_geom_types.setdefault(source_layer, set()).add(feature.geometry.geom_type)
+        self._layer_handle(source_layer).write(
+            json.dumps(geojson_feature, ensure_ascii=False) + "\n"
+        )
+        self.layer_counts[source_layer] += 1
+        self.layer_geom_types.setdefault(source_layer, set()).add(feature.geometry.geom_type)
 
         if presentation_only:
-            continue
+            return
 
         is_line = feature.geometry.geom_type in {"LineString", "MultiLineString"}
         if is_line and domain in PHYSICAL_EDGE_DOMAINS:
             for line in _iter_linestrings(feature.geometry):
-                edge_candidates.append((feature, domain, node_type, line))
-            continue
+                if len(line.coords) < 2:
+                    continue
+                self._edge_spool_handle.write(
+                    json.dumps(
+                        {
+                            "stable_id": stable_id,
+                            "domain": domain,
+                            "node_type": node_type,
+                            "wkb_hex": wkb.dumps(line).hex(),
+                            "props": props_json,
+                        },
+                        ensure_ascii=False,
+                    )
+                    + "\n"
+                )
+            return
 
         rep_point = (
             feature.geometry
@@ -414,8 +411,8 @@ def build_regional_bundle(
         )
         lon = float(rep_point.x)
         lat = float(rep_point.y)
-        node_coord_index[(domain, _coord_key(lon, lat))] = stable_id
-        node_rows.append(
+        self.node_coord_index[(domain, _coord_key(lon, lat))] = stable_id
+        self._node_batch.append(
             {
                 "id": stable_id,
                 "domain": domain,
@@ -434,114 +431,245 @@ def build_regional_bundle(
                 "props": props_json,
             }
         )
+        self.node_count += 1
+        if len(self._node_batch) >= self.batch_size:
+            self._flush_nodes()
 
-    edge_rows: list[dict[str, Any]] = []
-    for feature, domain, node_type, line in edge_candidates:
-        coords = list(line.coords)
-        if len(coords) < 2:
-            continue
-        start_key = _coord_key(float(coords[0][0]), float(coords[0][1]))
-        end_key = _coord_key(float(coords[-1][0]), float(coords[-1][1]))
-        src_id = node_coord_index.get((domain, start_key), f"{feature.stable_id}:start")
-        dst_id = node_coord_index.get((domain, end_key), f"{feature.stable_id}:end")
-        edge_rows.append(
-            {
-                "src_id": src_id,
-                "dst_id": dst_id,
-                "relation": node_type,
-                "domain": domain,
-                "weight": float(line.length),
-                "geom_wkb": wkb.dumps(line),
-                "geom_wkt": wkt.dumps(line),
-                "source": OSM_SOURCE_NAME,
-                "source_confidence": OSM_SOURCE_CONFIDENCE,
-                "props": json.dumps(feature.tags, ensure_ascii=False, sort_keys=True),
-            }
+    def _write_edges_parquet(self) -> None:
+        self._edge_spool_handle.close()
+        edges_writer = pq.ParquetWriter(self.edges_path, EDGES_SCHEMA, compression="zstd")
+        edge_batch: list[dict[str, Any]] = []
+        try:
+            with self.edge_spool_path.open("r", encoding="utf-8") as handle:
+                for raw_line in handle:
+                    if not raw_line.strip():
+                        continue
+                    record = json.loads(raw_line)
+                    line = wkb.loads(bytes.fromhex(record["wkb_hex"]))
+                    coords = list(line.coords)
+                    if len(coords) < 2:
+                        continue
+                    domain = record["domain"]
+                    start_key = _coord_key(float(coords[0][0]), float(coords[0][1]))
+                    end_key = _coord_key(float(coords[-1][0]), float(coords[-1][1]))
+                    stable_id = record["stable_id"]
+                    src_id = self.node_coord_index.get((domain, start_key), f"{stable_id}:start")
+                    dst_id = self.node_coord_index.get((domain, end_key), f"{stable_id}:end")
+                    edge_batch.append(
+                        {
+                            "src_id": src_id,
+                            "dst_id": dst_id,
+                            "relation": record["node_type"],
+                            "domain": domain,
+                            "weight": float(line.length),
+                            "geom_wkb": wkb.dumps(line),
+                            "geom_wkt": wkt.dumps(line),
+                            "source": OSM_SOURCE_NAME,
+                            "source_confidence": OSM_SOURCE_CONFIDENCE,
+                            "props": record["props"],
+                        }
+                    )
+                    self.edge_count += 1
+                    if len(edge_batch) >= self.batch_size:
+                        edges_writer.write_table(
+                            pa.Table.from_pylist(edge_batch, schema=EDGES_SCHEMA)
+                        )
+                        edge_batch.clear()
+            if edge_batch or self.edge_count == 0:
+                edges_writer.write_table(pa.Table.from_pylist(edge_batch, schema=EDGES_SCHEMA))
+        finally:
+            edges_writer.close()
+
+    def finalize(
+        self,
+        *,
+        tippecanoe_runner: Callable[..., None] | None = None,
+        generated_at: str | None = None,
+        bbox: Sequence[float] | None = None,
+    ) -> dict[str, Any]:
+        for handle in self._layer_handles.values():
+            handle.close()
+        self._layer_handles.clear()
+
+        try:
+            if self._node_batch or self.node_count == 0:
+                self._nodes_writer.write_table(
+                    pa.Table.from_pylist(self._node_batch, schema=NODES_SCHEMA)
+                )
+                self._node_batch.clear()
+        finally:
+            self._nodes_writer.close()
+
+        self._write_edges_parquet()
+
+        if tippecanoe_runner is not None:
+            tippecanoe_runner(
+                layer_files=self.layer_files,
+                output_pmtiles=self.pmtiles_path,
+                min_zoom=5,
+                max_zoom=14,
+            )
+        else:
+            tippecanoe_tmp = self.stage_root / "tippecanoe-tmp"
+            tippecanoe_tmp.mkdir(parents=True, exist_ok=True)
+            run_tippecanoe(
+                layer_files=self.layer_files,
+                output_pmtiles=self.pmtiles_path,
+                min_zoom=5,
+                max_zoom=14,
+                temp_dir=tippecanoe_tmp,
+            )
+
+        timestamp = generated_at or datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        resolved_bbox = _resolve_manifest_bbox(
+            region_id=self.region_id,
+            explicit_bbox=bbox,
+            min_lon=self.min_lon,
+            min_lat=self.min_lat,
+            max_lon=self.max_lon,
+            max_lat=self.max_lat,
         )
 
-    nodes_path = output_dir / f"{region_id}_nodes.parquet"
-    edges_path = output_dir / f"{region_id}_edges.parquet"
-    pmtiles_path = output_dir / f"{region_id}_infra.pmtiles"
+        pmtiles_layers = []
+        for source_layer in sorted(self.layer_files):
+            spec = REGIONAL_LAYER_SPECS[source_layer]
+            pmtiles_layers.append(
+                {
+                    "source_layer": source_layer,
+                    "domain": spec[0],
+                    "geometry": _geometry_kind(self.layer_geom_types.get(source_layer, set())),
+                    "min_zoom": spec[2],
+                    "max_zoom": spec[3],
+                    "presentation_only": spec[1],
+                    "feature_count": self.layer_counts[source_layer],
+                }
+            )
 
-    nodes_table = pa.Table.from_pylist(node_rows, schema=NODES_SCHEMA)
-    pq.write_table(nodes_table, nodes_path, compression="zstd")
+        manifest: dict[str, Any] = {
+            "schema_version": REGIONAL_MANIFEST_SCHEMA_VERSION,
+            "pmtiles_schema": PMTILES_SCHEMA_VERSION,
+            "region_id": self.region_id,
+            "version": timestamp,
+            "generated_at": timestamp,
+            "bbox": resolved_bbox,
+            "source_registry_id": OSM_SOURCE_REGISTRY_ID,
+            "source": OSM_SOURCE_NAME,
+            "source_confidence": OSM_SOURCE_CONFIDENCE,
+            "attribution": OSM_ATTRIBUTION,
+            "license": OSM_LICENSE,
+            "artifacts": {
+                "pmtiles": {
+                    "path": self.pmtiles_path.name,
+                    "url": f"/api/regions/{self.region_id}/pmtiles",
+                    "sha256": sha256_file(self.pmtiles_path),
+                    "size_bytes": self.pmtiles_path.stat().st_size,
+                },
+                "nodes": {
+                    "path": self.nodes_path.name,
+                    "url": f"/api/regions/{self.region_id}/artifacts/{self.nodes_path.name}",
+                    "sha256": sha256_file(self.nodes_path),
+                    "size_bytes": self.nodes_path.stat().st_size,
+                    "row_count": self.node_count,
+                },
+                "edges": {
+                    "path": self.edges_path.name,
+                    "url": f"/api/regions/{self.region_id}/artifacts/{self.edges_path.name}",
+                    "sha256": sha256_file(self.edges_path),
+                    "size_bytes": self.edges_path.stat().st_size,
+                    "row_count": self.edge_count,
+                },
+            },
+            "pmtiles_layers": pmtiles_layers,
+        }
 
-    edges_table = pa.Table.from_pylist(edge_rows, schema=EDGES_SCHEMA)
-    pq.write_table(edges_table, edges_path, compression="zstd")
+        manifest_path = self.output_dir / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "utf-8")
+        return manifest
 
-    runner = tippecanoe_runner or run_tippecanoe
-    with tempfile.TemporaryDirectory(prefix="mdq-regional-pmtiles-") as stage_dir:
-        stage_root = Path(stage_dir)
-        layer_files: dict[str, Path] = {}
-        for source_layer, items in layer_features.items():
-            geojsonl_path = stage_root / f"{source_layer}.geojsonl"
-            with geojsonl_path.open("w", encoding="utf-8") as handle:
-                for item in items:
-                    handle.write(json.dumps(item, ensure_ascii=False) + "\n")
-            layer_files[source_layer] = geojsonl_path
-        runner(layer_files=layer_files, output_pmtiles=pmtiles_path, min_zoom=5, max_zoom=14)
 
-    bbox = (
-        [0.0, 0.0, 0.0, 0.0]
-        if min_lon == float("inf")
-        else [round(min_lon, 6), round(min_lat, 6), round(max_lon, 6), round(max_lat, 6)]
-    )
+def _resolve_manifest_bbox(
+    *,
+    region_id: str,
+    explicit_bbox: Sequence[float] | None,
+    min_lon: float,
+    min_lat: float,
+    max_lon: float,
+    max_lat: float,
+) -> list[float]:
+    if explicit_bbox is not None:
+        return [round(float(value), 6) for value in explicit_bbox]
+    preset = REGION_PRESETS.get(region_id)
+    if preset is not None and region_id == "poland":
+        return list(preset.bbox)
+    if min_lon == float("inf"):
+        return list(preset.bbox) if preset is not None else [0.0, 0.0, 0.0, 0.0]
+    return [round(min_lon, 6), round(min_lat, 6), round(max_lon, 6), round(max_lat, 6)]
 
-    pmtiles_layers = []
-    for source_layer in sorted(layer_features):
-        spec = REGIONAL_LAYER_SPECS[source_layer]
-        pmtiles_layers.append(
-            {
-                "source_layer": source_layer,
-                "domain": spec[0],
-                "geometry": _geometry_kind(layer_geom_types.get(source_layer, set())),
-                "min_zoom": spec[2],
-                "max_zoom": spec[3],
-                "presentation_only": spec[1],
-                "feature_count": len(layer_features[source_layer]),
-            }
+
+def build_regional_bundle(
+    *,
+    region_id: str,
+    features: Iterable[RegionalOsmFeature],
+    output_dir: Path,
+    tippecanoe_runner: Callable[..., None] | None = None,
+    generated_at: str | None = None,
+    bbox: Sequence[float] | None = None,
+    batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
+) -> dict[str, Any]:
+    """Generate `{region}_infra.pmtiles`, `{region}_nodes.parquet`, `{region}_edges.parquet`, and `manifest.json`."""
+
+    assert_osm_registry_eligible()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mdq-regional-stage-") as stage_dir:
+        writer = _StreamingRegionalWriter(
+            region_id=region_id,
+            output_dir=output_dir,
+            stage_root=Path(stage_dir),
+            batch_size=batch_size,
+        )
+        for feature in features:
+            writer.consume(feature)
+        return writer.finalize(
+            tippecanoe_runner=tippecanoe_runner,
+            generated_at=generated_at,
+            bbox=bbox,
         )
 
-    manifest: dict[str, Any] = {
-        "schema_version": REGIONAL_MANIFEST_SCHEMA_VERSION,
-        "pmtiles_schema": PMTILES_SCHEMA_VERSION,
-        "region_id": region_id,
-        "version": timestamp,
-        "generated_at": timestamp,
-        "bbox": bbox,
-        "source_registry_id": OSM_SOURCE_REGISTRY_ID,
-        "source": OSM_SOURCE_NAME,
-        "source_confidence": OSM_SOURCE_CONFIDENCE,
-        "attribution": OSM_ATTRIBUTION,
-        "license": OSM_LICENSE,
-        "artifacts": {
-            "pmtiles": {
-                "path": pmtiles_path.name,
-                "url": f"/api/regions/{region_id}/pmtiles",
-                "sha256": _sha256_file(pmtiles_path),
-                "size_bytes": pmtiles_path.stat().st_size,
-            },
-            "nodes": {
-                "path": nodes_path.name,
-                "url": f"/api/regions/{region_id}/artifacts/{nodes_path.name}",
-                "sha256": _sha256_file(nodes_path),
-                "size_bytes": nodes_path.stat().st_size,
-                "row_count": len(node_rows),
-            },
-            "edges": {
-                "path": edges_path.name,
-                "url": f"/api/regions/{region_id}/artifacts/{edges_path.name}",
-                "sha256": _sha256_file(edges_path),
-                "size_bytes": edges_path.stat().st_size,
-                "row_count": len(edge_rows),
-            },
-        },
-        "pmtiles_layers": pmtiles_layers,
-    }
 
-    manifest_path = output_dir / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "utf-8")
-    return manifest
+def build_regional_bundle_from_pbf(
+    *,
+    region_id: str,
+    pbf_path: Path,
+    output_dir: Path,
+    tippecanoe_runner: Callable[..., None] | None = None,
+    generated_at: str | None = None,
+    bbox: Sequence[float] | None = None,
+    batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
+    osmium_idx: str = "flex_mem",
+) -> dict[str, Any]:
+    """Stream `.osm.pbf` directly into regional PMTiles + Parquet artifacts with bounded RAM."""
+
+    assert_osm_registry_eligible()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mdq-regional-stage-") as stage_dir:
+        writer = _StreamingRegionalWriter(
+            region_id=region_id,
+            output_dir=output_dir,
+            stage_root=Path(stage_dir),
+            batch_size=batch_size,
+        )
+        stream_pbf_features(
+            pbf_path,
+            writer.consume,
+            tag_filter=is_relevant_regional_tags,
+            key_filter=REGIONAL_RELEVANT_TAG_KEYS,
+            osmium_idx=osmium_idx,
+        )
+        return writer.finalize(
+            tippecanoe_runner=tippecanoe_runner,
+            generated_at=generated_at,
+            bbox=bbox,
+        )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -549,21 +677,62 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Build regional PMTiles + Parquet graph bundle from a regional .osm.pbf file."
     )
     parser.add_argument(
-        "--region-id", required=True, help="Target region identifier (e.g. slaskie)"
+        "--region-id", required=True, help="Target region identifier (e.g. slaskie, poland)"
     )
-    parser.add_argument("--pbf", required=True, type=Path, help="Path to regional .osm.pbf file")
+    parser.add_argument(
+        "--pbf",
+        type=Path,
+        default=None,
+        help="Path to regional .osm.pbf file (optional when --download is set)",
+    )
     parser.add_argument(
         "--output-dir",
         required=True,
         type=Path,
         help="Destination directory for regional artifacts and manifest.json",
     )
+    parser.add_argument(
+        "--download",
+        action="store_true",
+        help="Download regional .osm.pbf from Geofabrik preset or --pbf-url if missing",
+    )
+    parser.add_argument(
+        "--force-download",
+        action="store_true",
+        help="Re-download .osm.pbf even if local file already exists",
+    )
+    parser.add_argument(
+        "--pbf-url",
+        default=None,
+        help="Override Geofabrik PBF URL for --download",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=DEFAULT_PARQUET_BATCH_SIZE,
+        help="Parquet write batch size (default: 50000)",
+    )
+    parser.add_argument(
+        "--osmium-idx",
+        default="flex_mem",
+        help="pyosmium node location index type (default: flex_mem)",
+    )
     args = parser.parse_args(argv)
-    features = load_pbf_features(args.pbf)
-    manifest = build_regional_bundle(
+
+    pbf_path = resolve_pbf_input(
         region_id=args.region_id,
-        features=features,
+        pbf=args.pbf,
+        download=args.download,
+        pbf_url=args.pbf_url,
         output_dir=args.output_dir,
+        force_download=args.force_download,
+    )
+    manifest = build_regional_bundle_from_pbf(
+        region_id=args.region_id,
+        pbf_path=pbf_path,
+        output_dir=args.output_dir,
+        batch_size=args.batch_size,
+        osmium_idx=args.osmium_idx,
     )
     print(
         json.dumps(

@@ -7,33 +7,35 @@ import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../app.js";
+import { regionalListResponseSchema, regionalManifestSchema } from "../types/regions.js";
 
 const tempDirs: string[] = [];
 
-async function createTempRegionsFixture(): Promise<string> {
-  const root = await mkdtemp(path.join(os.tmpdir(), "mdq-regions-test-"));
-  tempDirs.push(root);
-
-  const regionDir = path.join(root, "slaskie");
+async function writeRegionFixture(
+  root: string,
+  regionId: string,
+  bbox: [number, number, number, number],
+): Promise<void> {
+  const regionDir = path.join(root, regionId);
   await mkdir(regionDir, { recursive: true });
 
-  const pmtilesBytes = Buffer.from("PMTiles\x03slaskie-regional-test-archive-bytes");
-  const nodesBytes = Buffer.from("PAR1mock-nodes-parquetPAR1");
-  const edgesBytes = Buffer.from("PAR1mock-edges-parquetPAR1");
+  const pmtilesBytes = Buffer.from(`PMTiles\x03${regionId}-regional-test-archive-bytes`);
+  const nodesBytes = Buffer.from(`PAR1mock-${regionId}-nodes-parquetPAR1`);
+  const edgesBytes = Buffer.from(`PAR1mock-${regionId}-edges-parquetPAR1`);
 
-  await writeFile(path.join(regionDir, "slaskie_infra.pmtiles"), pmtilesBytes);
-  await writeFile(path.join(regionDir, "slaskie_nodes.parquet"), nodesBytes);
-  await writeFile(path.join(regionDir, "slaskie_edges.parquet"), edgesBytes);
+  await writeFile(path.join(regionDir, `${regionId}_infra.pmtiles`), pmtilesBytes);
+  await writeFile(path.join(regionDir, `${regionId}_nodes.parquet`), nodesBytes);
+  await writeFile(path.join(regionDir, `${regionId}_edges.parquet`), edgesBytes);
 
   const sha = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
 
   const manifest = {
     schema_version: "regional_manifest/v1",
     pmtiles_schema: "regional_v1",
-    region_id: "slaskie",
+    region_id: regionId,
     version: "2026-11-30T12:00:00Z",
     generated_at: "2026-11-30T12:00:00Z",
-    bbox: [18.03, 49.39, 19.97, 51.1],
+    bbox,
     source_registry_id: "openstreetmap",
     source: "openstreetmap",
     source_confidence: "medium",
@@ -41,21 +43,21 @@ async function createTempRegionsFixture(): Promise<string> {
     license: "ODbL-1.0",
     artifacts: {
       pmtiles: {
-        path: "slaskie_infra.pmtiles",
-        url: "/api/regions/slaskie/pmtiles",
+        path: `${regionId}_infra.pmtiles`,
+        url: `/api/regions/${regionId}/pmtiles`,
         sha256: sha(pmtilesBytes),
         size_bytes: pmtilesBytes.length,
       },
       nodes: {
-        path: "slaskie_nodes.parquet",
-        url: "/api/regions/slaskie/artifacts/slaskie_nodes.parquet",
+        path: `${regionId}_nodes.parquet`,
+        url: `/api/regions/${regionId}/artifacts/${regionId}_nodes.parquet`,
         sha256: sha(nodesBytes),
         size_bytes: nodesBytes.length,
         row_count: 10,
       },
       edges: {
-        path: "slaskie_edges.parquet",
-        url: "/api/regions/slaskie/artifacts/slaskie_edges.parquet",
+        path: `${regionId}_edges.parquet`,
+        url: `/api/regions/${regionId}/artifacts/${regionId}_edges.parquet`,
         sha256: sha(edgesBytes),
         size_bytes: edgesBytes.length,
         row_count: 5,
@@ -75,6 +77,15 @@ async function createTempRegionsFixture(): Promise<string> {
   };
 
   await writeFile(path.join(regionDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+}
+
+async function createTempRegionsFixture(includePoland = false): Promise<string> {
+  const root = await mkdtemp(path.join(os.tmpdir(), "mdq-regions-test-"));
+  tempDirs.push(root);
+  await writeRegionFixture(root, "slaskie", [18.03, 49.39, 19.97, 51.1]);
+  if (includePoland) {
+    await writeRegionFixture(root, "poland", [14.12, 49.0, 24.15, 54.84]);
+  }
   return root;
 }
 
@@ -166,5 +177,52 @@ describe("GET /api/regions", () => {
 
     const unknownRes = await request(app).get("/api/regions/slaskie/artifacts/secret.parquet");
     expect(unknownRes.status).toBe(404);
+  });
+
+  it("lists and serves poland region manifest, HTTP Range 206 PMTiles, and parquet artifacts alongside slaskie", async () => {
+    const regionsRoot = await createTempRegionsFixture(true);
+    const app = createApp({ regionDataPaths: { regionsRoot } });
+
+    const listRes = await request(app).get("/api/regions");
+    expect(listRes.status).toBe(200);
+    const listBody = regionalListResponseSchema.parse(listRes.body);
+    expect(listBody.regions.map((r) => r.region_id)).toEqual(["poland", "slaskie"]);
+
+    const manifestRes = await request(app).get("/api/regions/poland/manifest");
+    expect(manifestRes.status).toBe(200);
+    const manifestBody = regionalManifestSchema.parse(manifestRes.body);
+    expect(manifestBody.schema_version).toBe("regional_manifest/v1");
+    expect(manifestBody.region_id).toBe("poland");
+    expect(manifestBody.bbox).toEqual([14.12, 49.0, 24.15, 54.84]);
+    expect(manifestBody.artifacts.nodes.url).toBe(
+      "/api/regions/poland/artifacts/poland_nodes.parquet",
+    );
+    expect(manifestBody.artifacts.edges.url).toBe(
+      "/api/regions/poland/artifacts/poland_edges.parquet",
+    );
+
+    const headRes = await request(app).head("/api/regions/poland/pmtiles");
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers["accept-ranges"]).toBe("bytes");
+    expect(headRes.headers.etag).toBeTruthy();
+
+    const rangeRes = await request(app)
+      .get("/api/regions/poland/pmtiles")
+      .set("Range", "bytes=0-6");
+    expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers["accept-ranges"]).toBe("bytes");
+    expect(rangeRes.headers["content-range"]).toMatch(/^bytes 0-6\/\d+$/);
+    expect(rangeRes.headers.etag).toBe(headRes.headers.etag);
+    expect(rangeRes.text).toBe("PMTiles");
+
+    const invalidRangeRes = await request(app)
+      .get("/api/regions/poland/pmtiles")
+      .set("Range", "bytes=999999-1000000");
+    expect(invalidRangeRes.status).toBe(416);
+
+    const nodesRes = await request(app).get(manifestBody.artifacts.nodes.url);
+    expect(nodesRes.status).toBe(200);
+    const edgesRes = await request(app).get(manifestBody.artifacts.edges.url);
+    expect(edgesRes.status).toBe(200);
   });
 });

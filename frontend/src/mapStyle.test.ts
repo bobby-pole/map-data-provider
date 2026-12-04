@@ -49,9 +49,14 @@ describe("MapLibre presentation style policy", () => {
   });
 
   it("keeps voltage buckets, road classes and source support classes visually distinct", () => {
-    expect(voltageLineColor).toEqual(
-      expect.arrayContaining(["high_110", "#dc2626", "high_220", "#d946ef", "high_400", "#a855f7"]),
-    );
+    const serialized = JSON.stringify(voltageLineColor);
+    expect(serialized).toContain("high_110");
+    expect(serialized).toContain("#dc2626");
+    expect(serialized).toContain("high_220");
+    expect(serialized).toContain("#d946ef");
+    expect(serialized).toContain("high_400");
+    expect(serialized).toContain("#a855f7");
+    expect(serialized).toContain("400000");
     expect(POWER_VOLTAGE_TIERS).toHaveLength(6);
     expect(POWER_VOLTAGE_TIERS.find((t) => t.voltage_bucket === "high_400")?.color).toBe("#a855f7");
     expect(supportStyle("tower")).toEqual({ color: "#f97316", radius: 5 });

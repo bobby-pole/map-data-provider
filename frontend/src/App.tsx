@@ -10,7 +10,7 @@ import { IconRail, type PreviewPanel } from "./components/IconRail";
 import { MapView } from "./components/MapView";
 import { PreviewHeader } from "./components/PreviewHeader";
 import { ProviderPanel } from "./components/ProviderPanel";
-import { useProviderPreview } from "./hooks/useApi";
+import { useProviderPreview, useRegionalPreview } from "./hooks/useApi";
 import type { SelectedProviderFeature } from "./inspection";
 import { kiutReferenceLayers } from "./kiutReference";
 import { type VisualBasemapMode, visualBasemapOptions } from "./mapStyle";
@@ -21,6 +21,7 @@ import {
   missingPrimaryDemoDomains,
   previewLayerKey,
   primaryDemoDomains,
+  regionalManifestToPreviewLayers,
   type TransportRoadClass,
 } from "./previewCatalog";
 import { useAoiStore } from "./stores/aoiStore";
@@ -51,8 +52,11 @@ const DeliveryMetricsPanel = lazy(() =>
 );
 
 const DEFAULT_AOI_ID = "rybnik_35km";
+const DEFAULT_REGION_ID = "poland";
 
 export default function App() {
+  const [previewMode, setPreviewMode] = useState<"regional" | "aoi">("regional");
+  const [preferredRegionId, setPreferredRegionId] = useState<string>(DEFAULT_REGION_ID);
   const [enabledLayers, setEnabledLayers] = useState<Record<string, boolean>>({});
   const [enabledTransportRoadClasses, setEnabledTransportRoadClasses] = useState<
     Record<TransportRoadClass, boolean>
@@ -83,22 +87,54 @@ export default function App() {
     void loadRuntimeCapability();
   }, [loadRuntimeCapability]);
 
+  const {
+    regions,
+    activeRegionId,
+    manifest: regionalManifest,
+    loading: regionalLoading,
+    error: regionalError,
+  } = useRegionalPreview(preferredRegionId, previewMode === "regional");
+
+  const effectiveMode =
+    previewMode === "regional" && !regionalLoading && !regionalManifest && regions.length === 0
+      ? "aoi"
+      : previewMode;
+
   const isDefaultAoiActive =
-    !runtimeResult ||
-    (runtimeResult.outcomes.every((o) => o.status !== "ready") && DEFAULT_AOI_ID === "rybnik_35km");
+    effectiveMode === "aoi" &&
+    (!runtimeResult ||
+      (runtimeResult.outcomes.every((o) => o.status !== "ready") &&
+        DEFAULT_AOI_ID === "rybnik_35km"));
   const shouldHideDefaultObjects = isDefaultAoiActive && defaultAoiHidden;
 
   const preparedAoiId = runtimeResult?.outcomes.some((outcome) => outcome.status === "ready")
     ? runtimeResult.aoi.aoi_id
     : DEFAULT_AOI_ID;
-  const { aoiId, presentations, issues, sourceAvailability, updateReview, error } =
-    useProviderPreview(preparedAoiId, runtimeResult?.cached_at ?? null);
-  const catalog = useMemo(() => configuredPreviewLayers(presentations), [presentations]);
+  const {
+    aoiId,
+    presentations,
+    issues,
+    sourceAvailability,
+    updateReview,
+    error: aoiError,
+  } = useProviderPreview(
+    effectiveMode === "aoi" ? preparedAoiId : undefined,
+    runtimeResult?.cached_at ?? null,
+  );
+  const error = effectiveMode === "regional" ? regionalError : aoiError;
+
+  const catalog = useMemo(() => {
+    if (effectiveMode === "regional") {
+      return regionalManifest ? regionalManifestToPreviewLayers(regionalManifest) : [];
+    }
+    return configuredPreviewLayers(presentations);
+  }, [effectiveMode, regionalManifest, presentations]);
   const missingDefaultDemoDomains = useMemo(
-    () => missingPrimaryDemoDomains(presentations),
-    [presentations],
+    () => (effectiveMode === "aoi" ? missingPrimaryDemoDomains(presentations) : []),
+    [effectiveMode, presentations],
   );
   const hasIncompleteDefaultDemo =
+    effectiveMode === "aoi" &&
     preparedAoiId === DEFAULT_AOI_ID &&
     presentations.length > 0 &&
     missingDefaultDemoDomains.length > 0;
@@ -207,11 +243,16 @@ export default function App() {
     addActivity({ phase: "cache", message: "Loaded default offline snapshot for Rybnik (35 km)." });
   }, [addActivity]);
 
-  const preparedGeometry = shouldHideDefaultObjects
-    ? null
-    : (runtimeResult?.aoi.geometry ??
-      (preparedAoiId === DEFAULT_AOI_ID ? DEFAULT_AOI_OUTLINE : null));
-  const aoiOutlines = displayedAoiOutlines(draftAoiOutline, preparedGeometry);
+  const preparedGeometry =
+    effectiveMode === "regional" || shouldHideDefaultObjects
+      ? null
+      : (runtimeResult?.aoi.geometry ??
+        (preparedAoiId === DEFAULT_AOI_ID ? DEFAULT_AOI_OUTLINE : null));
+  const aoiOutlines =
+    effectiveMode === "regional"
+      ? { draft: null, prepared: null }
+      : displayedAoiOutlines(draftAoiOutline, preparedGeometry);
+  const activeAoiId = effectiveMode === "aoi" ? (runtimeResult?.aoi.aoi_id ?? aoiId) : undefined;
   const currentMapLabel =
     visualBasemapOptions.find((option) => option.id === basemapMode)?.label ?? basemapMode;
   const transportInspectionNeedsZoom =
@@ -223,7 +264,7 @@ export default function App() {
 
   const panelTitle =
     activePanel === "settings"
-      ? "AOI & cache"
+      ? "Region & AOI"
       : activePanel === "layers"
         ? "Layers"
         : activePanel === "providers"
@@ -234,7 +275,11 @@ export default function App() {
 
   return (
     <main className="previewLayout" data-basemap={basemapMode}>
-      <PreviewHeader aoiId={runtimeResult?.aoi.aoi_id ?? aoiId} featureCount={featureCount} />
+      <PreviewHeader
+        regionId={effectiveMode === "regional" ? (activeRegionId ?? preferredRegionId) : undefined}
+        aoiId={activeAoiId}
+        featureCount={featureCount}
+      />
       {error && <div className="error previewError">Provider API error: {error}</div>}
       {hasIncompleteDefaultDemo && (
         <div className="previewNotice" role="status">
@@ -248,7 +293,7 @@ export default function App() {
       <section className="mapWorkspace">
         <div className="mapPanel">
           <MapView
-            aoiId={aoiId}
+            aoiId={activeAoiId}
             layers={visibleLayers}
             transportRoadClasses={enabledTransportRoadClasses}
             references={visibleReferences}
@@ -256,12 +301,12 @@ export default function App() {
             basemapMode={basemapMode}
             draftAoiOutline={aoiOutlines.draft}
             preparedAoiOutline={aoiOutlines.prepared}
-            aoiViewport={aoiViewport}
+            aoiViewport={effectiveMode === "aoi" ? aoiViewport : null}
             selected={selectedFeature}
             selectedDetail={selectedDetail}
             selectedCircuit={selectedCircuit}
             selectedCircuitMember={selectedCircuitMember}
-            pickingAoi={pickingAoi}
+            pickingAoi={effectiveMode === "aoi" && pickingAoi}
             onSelectFeature={selectFeature}
             onCircuitChange={(circuit) => {
               setSelectedCircuit(circuit);
@@ -271,7 +316,9 @@ export default function App() {
             onPickAoiPoint={(point) => pickPoint(point, addActivity)}
             onZoomChange={setMapZoom}
           />
-          {pickingAoi && <p className="mapInstruction">Click the map to set the AOI centre.</p>}
+          {effectiveMode === "aoi" && pickingAoi && (
+            <p className="mapInstruction">Click the map to set the AOI centre.</p>
+          )}
           <IconRail
             activePanel={activePanel}
             activityOpen={activityOpen}
@@ -292,24 +339,63 @@ export default function App() {
             />
             <Suspense fallback={<DrawerSkeleton title={panelTitle} />}>
               {activePanel === "settings" && (
-                <AoiSettings
-                  onActivity={addActivity}
-                  onApplied={applyResult}
-                  onResetToDefault={resetToDefault}
-                  isDefaultAoiActive={isDefaultAoiActive}
-                  isDefaultAoiHidden={defaultAoiHidden}
-                  onToggleDefaultAoiHidden={() => setDefaultAoiHidden((h) => !h)}
-                />
+                <>
+                  <section className="inspectorSection">
+                    <h2>Region &amp; Mode</h2>
+                    {regions.length > 0 && (
+                      <div className="aoiModeToggle">
+                        {regions.map((region) => (
+                          <button
+                            key={region.region_id}
+                            type="button"
+                            className={
+                              effectiveMode === "regional" && activeRegionId === region.region_id
+                                ? "active"
+                                : ""
+                            }
+                            onClick={() => {
+                              setPreviewMode("regional");
+                              setPreferredRegionId(region.region_id);
+                              setSelectedFeature(null);
+                            }}
+                          >
+                            {region.region_id}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      className="secondaryButton"
+                      onClick={() => {
+                        setPreviewMode((m) => (m === "regional" ? "aoi" : "regional"));
+                        setSelectedFeature(null);
+                      }}
+                    >
+                      {effectiveMode === "regional"
+                        ? "Switch to legacy AOI mode (rybnik_35km)"
+                        : "Back to regional map"}
+                    </button>
+                  </section>
+                  {effectiveMode === "aoi" && (
+                    <AoiSettings
+                      onActivity={addActivity}
+                      onApplied={applyResult}
+                      onResetToDefault={resetToDefault}
+                      isDefaultAoiActive={isDefaultAoiActive}
+                      isDefaultAoiHidden={defaultAoiHidden}
+                      onToggleDefaultAoiHidden={() => setDefaultAoiHidden((h) => !h)}
+                    />
+                  )}
+                </>
               )}
               {activePanel === "layers" && (
                 <>
-                  {aoiId && (
-                    <FeatureDetails
-                      aoiId={aoiId}
-                      selected={selectedFeature}
-                      onDetailChange={setSelectedDetail}
-                    />
-                  )}
+                  <FeatureDetails
+                    aoiId={activeAoiId}
+                    selected={selectedFeature}
+                    onDetailChange={setSelectedDetail}
+                  />
                   <LayerCatalog
                     layers={catalog}
                     enabledLayers={enabledLayers}
@@ -355,7 +441,15 @@ export default function App() {
         )}
         <output className="mapStatus" aria-live="polite">
           <span>
-            AOI: <strong>{runtimeResult?.aoi.aoi_id ?? "not prepared"}</strong>
+            {effectiveMode === "regional" ? (
+              <>
+                Region: <strong>{activeRegionId ?? preferredRegionId}</strong>
+              </>
+            ) : (
+              <>
+                AOI: <strong>{runtimeResult?.aoi.aoi_id ?? "not prepared"}</strong>
+              </>
+            )}
           </span>
           <i />
           <span>

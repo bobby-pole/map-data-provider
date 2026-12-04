@@ -4,7 +4,7 @@ import { featureInspection, type SelectedProviderFeature } from "../inspection";
 import type { MapFeatureDetail } from "../types/api";
 
 type Props = {
-  aoiId: string;
+  aoiId?: string;
   selected: SelectedProviderFeature | null;
   onDetailChange: (detail: MapFeatureDetail | null) => void;
 };
@@ -14,7 +14,7 @@ export function FeatureDetails({ aoiId, selected, onDetailChange }: Props) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selected) {
+    if (!aoiId || !selected) {
       return;
     }
     const sourceId = selected.feature.properties.source_id;
@@ -73,31 +73,34 @@ export function FeatureDetails({ aoiId, selected, onDetailChange }: Props) {
         <dt>readiness</dt>
         <dd>{inspection.readiness}</dd>
       </dl>
-      {selected.feature.geometry?.type === "LineString" && selected.layer.domain !== "power" && (
-        <section className="selectedLineGeometry">
-          <h4>Verified endpoints</h4>
-          <dl>
-            <dt>start</dt>
-            <dd>{selected.feature.geometry.coordinates[0].map((c) => c.toFixed(5)).join(", ")}</dd>
-            <dt>end</dt>
-            <dd>
-              {((selected.feature.geometry.coordinates as number[][]).at(-1) ?? [])
-                .map((c) => c.toFixed(5))
-                .join(", ")}
-            </dd>
-            {typeof selected.feature.properties.road_class === "string" && (
-              <>
-                <dt>road class</dt>
-                <dd>{selected.feature.properties.road_class}</dd>
-              </>
-            )}
-          </dl>
-          <p className="muted">
-            Highlighted on map. Geometry endpoints reflect original source coordinates; no network
-            routing or connectivity is inferred.
-          </p>
-        </section>
-      )}
+      {selected.feature.geometry?.type === "LineString" &&
+        (selected.layer.domain !== "power" || !aoiId) && (
+          <section className="selectedLineGeometry">
+            <h4>Verified endpoints</h4>
+            <dl>
+              <dt>start</dt>
+              <dd>
+                {selected.feature.geometry.coordinates[0].map((c) => c.toFixed(5)).join(", ")}
+              </dd>
+              <dt>end</dt>
+              <dd>
+                {((selected.feature.geometry.coordinates as number[][]).at(-1) ?? [])
+                  .map((c) => c.toFixed(5))
+                  .join(", ")}
+              </dd>
+              {typeof selected.feature.properties.road_class === "string" && (
+                <>
+                  <dt>road class</dt>
+                  <dd>{selected.feature.properties.road_class}</dd>
+                </>
+              )}
+            </dl>
+            <p className="muted">
+              Highlighted on map. Geometry endpoints reflect original source coordinates; no network
+              routing or connectivity is inferred.
+            </p>
+          </section>
+        )}
       {error && <p className="error inlineError">{error}</p>}
     </section>
   );

@@ -5,6 +5,9 @@ import type {
   MapPresentation,
   MapPresentationListResponse,
   ProviderIssue,
+  RegionalListResponse,
+  RegionalManifest,
+  RegionalSummary,
   SourceAvailabilityReport,
 } from "../types/api";
 
@@ -91,4 +94,54 @@ export function useProviderPreview(aoiId?: string, refreshToken?: string | null)
   }
 
   return { aoiId, presentations, issues, sourceAvailability, updateReview, error };
+}
+
+export function useRegionalPreview(preferredRegionId = "poland", enabled = true) {
+  const [regions, setRegions] = useState<RegionalSummary[]>([]);
+  const [activeRegionId, setActiveRegionId] = useState<string | null>(null);
+  const [manifest, setManifest] = useState<RegionalManifest | null>(null);
+  const [settled, setSettled] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    let cancelled = false;
+    void fetchJson<RegionalListResponse>("/api/regions")
+      .then(async (list) => {
+        if (cancelled) {
+          return;
+        }
+        setRegions(list.regions);
+        const target =
+          list.regions.find((region) => region.region_id === preferredRegionId) ?? list.regions[0];
+        if (!target) {
+          setActiveRegionId(null);
+          setManifest(null);
+          setSettled(true);
+          return;
+        }
+        const loaded = await fetchJson<RegionalManifest>(target.manifest_url);
+        if (cancelled) {
+          return;
+        }
+        setActiveRegionId(loaded.region_id);
+        setManifest(loaded);
+        setError(null);
+        setSettled(true);
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+          setSettled(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preferredRegionId, enabled]);
+
+  const loading = enabled && !settled;
+  return { regions, activeRegionId, manifest, loading, error };
 }

@@ -154,7 +154,7 @@ function addPowerLineLayers(
       filter: band.filter,
       layout: {
         "symbol-placement": "line",
-        "text-field": ["get", "voltage_label"],
+        "text-field": ["coalesce", ["get", "voltage_label"], ["get", "voltage"]],
         "text-size": 11,
         "text-max-angle": 35,
       },
@@ -180,7 +180,7 @@ export function addProviderPresentationLayer(
   const artifactId = layer.artifact.artifact_id;
 
   if (!isLinePresentationLayer(sourceLayer)) {
-    const minzoom = POINT_LOW_MINZOOM_DOMAINS.has(layer.domain) ? 9 : 12;
+    const minzoom = layer.minZoom ?? (POINT_LOW_MINZOOM_DOMAINS.has(layer.domain) ? 9 : 12);
     map.addLayer({
       id: `${id}-fill`,
       type: "fill",
@@ -226,7 +226,11 @@ export function addProviderPresentationLayer(
       source: sourceId,
       "source-layer": sourceLayer,
       minzoom: 11,
-      filter: ["in", ["get", "road_class"], ["literal", enabledRoadClasses]],
+      filter: [
+        "any",
+        ["!", ["has", "road_class"]],
+        ["in", ["get", "road_class"], ["literal", enabledRoadClasses]],
+      ],
       paint: { "line-color": roadLineColor, "line-width": 14, "line-opacity": 0 },
     });
     return;
@@ -252,7 +256,7 @@ export function addProviderPresentationLayer(
       type: "line",
       source: sourceId,
       "source-layer": sourceLayer,
-      minzoom: 10,
+      minzoom: layer.minZoom ?? 10,
       paint: {
         "line-color": labeledSpec.color,
         "line-width": labeledSpec.width,

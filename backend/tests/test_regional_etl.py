@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import shutil
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from shapely.geometry import LineString, Point, Polygon
 
 from geo_pipeline.regional_etl import (
@@ -12,7 +16,9 @@ from geo_pipeline.regional_etl import (
     NODES_SCHEMA,
     RegionalOsmFeature,
     build_regional_bundle,
+    is_relevant_regional_tags,
 )
+from geo_pipeline.regional_pbf import REGION_PRESETS, resolve_pbf_input
 
 
 def _sample_regional_features() -> list[RegionalOsmFeature]:
@@ -201,3 +207,121 @@ def test_build_regional_bundle_generates_manifest_parquet_and_pmtiles_inputs(
     edge_domains = {row["domain"] for row in edges}
     assert {"power", "water", "gas"} <= edge_domains
     assert "osm:way:201" not in {row["src_id"].split(":start")[0] for row in edges}
+
+
+def test_build_poland_bundle_batched_parquet_and_manifest_contract(tmp_path: Path) -> None:
+    captured_layers: dict[str, list[dict]] = {}
+
+    def fake_tippecanoe(
+        *, layer_files: dict[str, Path], output_pmtiles: Path, min_zoom: int, max_zoom: int
+    ) -> None:
+        assert min_zoom == 5
+        assert max_zoom == 14
+        for layer_name, path in layer_files.items():
+            captured_layers[layer_name] = [
+                json.loads(line) for line in path.read_text("utf-8").splitlines() if line
+            ]
+        output_pmtiles.write_bytes(b"PMTiles\x03mock-poland-archive")
+
+    manifest = build_regional_bundle(
+        region_id="poland",
+        features=_sample_regional_features(),
+        output_dir=tmp_path,
+        tippecanoe_runner=fake_tippecanoe,
+        generated_at="2026-12-04T12:00:00Z",
+        batch_size=2,
+    )
+
+    assert manifest["schema_version"] == "regional_manifest/v1"
+    assert manifest["region_id"] == "poland"
+    assert manifest["pmtiles_schema"] == "regional_v1"
+    assert manifest["bbox"] == [14.12, 49.0, 24.15, 54.84]
+    assert manifest["source"] == "openstreetmap"
+    assert manifest["source_confidence"] == "medium"
+    assert manifest["attribution"] == "© OpenStreetMap contributors"
+    assert manifest["license"] == "ODbL-1.0"
+    assert (
+        manifest["artifacts"]["nodes"]["url"]
+        == "/api/regions/poland/artifacts/poland_nodes.parquet"
+    )
+    assert (
+        manifest["artifacts"]["edges"]["url"]
+        == "/api/regions/poland/artifacts/poland_edges.parquet"
+    )
+
+    for key in ("pmtiles", "nodes", "edges"):
+        entry = manifest["artifacts"][key]
+        artifact_path = tmp_path / entry["path"]
+        assert artifact_path.exists()
+        assert entry["size_bytes"] == artifact_path.stat().st_size
+        assert entry["sha256"] == hashlib.sha256(artifact_path.read_bytes()).hexdigest()
+
+    # Verify PMTiles GeoJSON properties include osm_id
+    sample_line = captured_layers["power_lines"][0]
+    assert set(sample_line["properties"]) >= {
+        "id",
+        "domain",
+        "node_type",
+        "name",
+        "voltage",
+        "operator",
+        "osm_id",
+        "source",
+        "source_confidence",
+    }
+
+    nodes_table = pq.read_table(tmp_path / "poland_nodes.parquet")
+    edges_table = pq.read_table(tmp_path / "poland_edges.parquet")
+    assert nodes_table.schema.names == NODES_SCHEMA.names
+    assert edges_table.schema.names == EDGES_SCHEMA.names
+    assert nodes_table.schema.field("lon").type == pa.float64()
+    assert nodes_table.schema.field("lat").type == pa.float64()
+    assert nodes_table.schema.field("critical").type == pa.bool_()
+    assert edges_table.schema.field("weight").type == pa.float64()
+    assert edges_table.schema.field("geom_wkt").type == pa.string()
+
+
+@pytest.mark.skipif(shutil.which("tippecanoe") is None, reason="tippecanoe not installed")
+def test_build_poland_bundle_real_tippecanoe(tmp_path: Path) -> None:
+    manifest = build_regional_bundle(
+        region_id="poland",
+        features=_sample_regional_features(),
+        output_dir=tmp_path,
+        generated_at="2026-12-04T12:00:00Z",
+    )
+    pmtiles_path = tmp_path / "poland_infra.pmtiles"
+    assert pmtiles_path.exists()
+    assert pmtiles_path.read_bytes()[:7] == b"PMTiles"
+    assert manifest["artifacts"]["pmtiles"]["size_bytes"] == pmtiles_path.stat().st_size
+
+
+def test_poland_tag_prefilter_and_pbf_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert is_relevant_regional_tags({"power": "line", "voltage": "110000"}) is True
+    assert is_relevant_regional_tags({"power": "tower"}) is False
+    assert is_relevant_regional_tags({"building": "yes"}) is False
+
+    class _FakeResponse(io.BytesIO):
+        def __enter__(self) -> _FakeResponse:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.close()
+
+    requested_urls: list[str] = []
+
+    def fake_urlopen(url: str, timeout: float = 120.0) -> _FakeResponse:
+        requested_urls.append(url)
+        return _FakeResponse(b"PBF_MOCK_BYTES")
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    downloaded = resolve_pbf_input(
+        region_id="poland",
+        pbf=None,
+        download=True,
+        output_dir=tmp_path,
+    )
+    assert requested_urls == [REGION_PRESETS["poland"].pbf_url]
+    assert downloaded == tmp_path / "poland-latest.osm.pbf"
+    assert downloaded.read_bytes() == b"PBF_MOCK_BYTES"

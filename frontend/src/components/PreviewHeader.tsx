@@ -1,4 +1,12 @@
-export function PreviewHeader({ aoiId, featureCount }: { aoiId?: string; featureCount: number }) {
+export function PreviewHeader({
+  regionId,
+  aoiId,
+  featureCount,
+}: {
+  regionId?: string;
+  aoiId?: string;
+  featureCount: number;
+}) {
   return (
     <header className="previewHeader">
       <div className="brandLockup">
@@ -20,12 +28,16 @@ export function PreviewHeader({ aoiId, featureCount }: { aoiId?: string; feature
       </div>
       <div className="previewActions">
         <p className="previewContext">
-          {aoiId ? (
+          {regionId ? (
+            <>
+              Region <strong>{regionId}</strong> · {featureCount.toLocaleString()} visible
+            </>
+          ) : aoiId ? (
             <>
               AOI <strong>{aoiId}</strong> · {featureCount} visible
             </>
           ) : (
-            "No AOI prepared"
+            "Loading..."
           )}
         </p>
       </div>

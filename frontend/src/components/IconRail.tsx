@@ -6,7 +6,7 @@ const items: Array<{ id: PreviewPanel | "activity"; label: string }> = [
   { id: "layers", label: "Layers" },
   { id: "providers", label: "Providers" },
   { id: "legend", label: "Legend" },
-  { id: "settings", label: "AOI settings" },
+  { id: "settings", label: "Region & AOI" },
   { id: "metrics", label: "Delivery evidence" },
   { id: "activity", label: "Activity" },
 ];

@@ -7,10 +7,11 @@ import {
   missingPrimaryDemoDomains,
   popupDetails,
   previewLayerKey,
+  regionalManifestToPreviewLayers,
   sourceAttribution,
   transportRoadClassLabel,
 } from "./previewCatalog";
-import type { MapPresentation } from "./types/api";
+import type { MapPresentation, RegionalManifest } from "./types/api";
 
 const fixturePresentation: MapPresentation = {
   response_version: "provider_map_presentation_read/v1",
@@ -119,5 +120,80 @@ describe("manifest-driven preview catalog", () => {
     expect(
       missingPrimaryDemoDomains([fixturePresentation, { ...fixturePresentation, domain: "power" }]),
     ).toEqual(["emergency", "public", "transport", "bridges", "gas", "sewer", "industrial"]);
+  });
+
+  it("maps a regional_manifest/v1 Poland manifest into PreviewLayer entries", () => {
+    const manifest: RegionalManifest = {
+      schema_version: "regional_manifest/v1",
+      pmtiles_schema: "regional_v1",
+      region_id: "poland",
+      version: "2026-12-04T13:41:10Z",
+      generated_at: "2026-12-04T13:41:10Z",
+      bbox: [14.12, 49.0, 24.15, 54.84],
+      source_registry_id: "openstreetmap",
+      source: "openstreetmap",
+      source_confidence: "medium",
+      attribution: "© OpenStreetMap contributors",
+      license: "ODbL-1.0",
+      artifacts: {
+        pmtiles: {
+          path: "poland_infra.pmtiles",
+          url: "/api/regions/poland/pmtiles",
+          sha256: "a".repeat(64),
+          size_bytes: 426220141,
+        },
+        nodes: {
+          path: "poland_nodes.parquet",
+          url: "/api/regions/poland/artifacts/poland_nodes.parquet",
+          sha256: "b".repeat(64),
+          size_bytes: 11085130,
+          row_count: 202649,
+        },
+        edges: {
+          path: "poland_edges.parquet",
+          url: "/api/regions/poland/artifacts/poland_edges.parquet",
+          sha256: "c".repeat(64),
+          size_bytes: 44919549,
+          row_count: 140064,
+        },
+      },
+      pmtiles_layers: [
+        {
+          source_layer: "power_lines",
+          domain: "power",
+          geometry: "line",
+          min_zoom: 5,
+          max_zoom: 14,
+          presentation_only: false,
+          feature_count: 135650,
+        },
+        {
+          source_layer: "transport_roads",
+          domain: "transport",
+          geometry: "line",
+          min_zoom: 6,
+          max_zoom: 14,
+          presentation_only: true,
+          feature_count: 417461,
+        },
+      ],
+    };
+
+    const layers = regionalManifestToPreviewLayers(manifest);
+    expect(layers).toHaveLength(2);
+    expect(layers[0]).toMatchObject({
+      domain: "power",
+      archiveUrl: "/api/regions/poland/pmtiles",
+      archiveBounds: [14.12, 49.0, 24.15, 54.84],
+      archiveMinZoom: 5,
+      archiveMaxZoom: 14,
+      minZoom: 5,
+      presentationOnly: false,
+    });
+    expect(layers[0]?.artifact.artifact_id).toBe("power.lines");
+    expect(layers[0]?.artifact.source_layer).toBe("power_lines");
+    expect(layers[1]?.artifact.artifact_id).toBe("transport.roads");
+    expect(defaultLayerEnabled(layers[0])).toBe(true);
+    expect(defaultLayerEnabled(layers[1])).toBe(false);
   });
 });

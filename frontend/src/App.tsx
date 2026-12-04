@@ -293,6 +293,9 @@ export default function App() {
       <section className="mapWorkspace">
         <div className="mapPanel">
           <MapView
+            regionId={
+              effectiveMode === "regional" ? (activeRegionId ?? preferredRegionId) : undefined
+            }
             aoiId={activeAoiId}
             layers={visibleLayers}
             transportRoadClasses={enabledTransportRoadClasses}

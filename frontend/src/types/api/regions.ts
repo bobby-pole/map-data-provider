@@ -49,3 +49,39 @@ export type RegionalListResponse = {
   response_version: "provider_region_list/v1";
   regions: RegionalSummary[];
 };
+
+export type RegionalTraceSegment = {
+  id: string;
+  osm_id: string;
+  name: string | null;
+  voltage: string | null;
+  operator: string | null;
+  geometry: {
+    type: "LineString";
+    coordinates: Array<[number, number]>;
+  };
+};
+
+export type RegionalTraceNode = {
+  id: string;
+  domain: string;
+  node_type: string;
+  name: string | null;
+  lon: number;
+  lat: number;
+  voltage: string | null;
+  operator: string | null;
+  osm_id: string;
+};
+
+export type RegionalTraceResponse = {
+  region_id: string;
+  feature_id: string;
+  domain: string;
+  segments: RegionalTraceSegment[];
+  connected_nodes: RegionalTraceNode[];
+  endpoints: {
+    start: [number, number];
+    end: [number, number];
+  };
+};

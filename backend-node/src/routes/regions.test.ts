@@ -2,12 +2,17 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import request from "supertest";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createApp } from "../app.js";
-import { regionalListResponseSchema, regionalManifestSchema } from "../types/regions.js";
+import {
+  regionalListResponseSchema,
+  regionalManifestSchema,
+  regionalTraceResponseSchema,
+} from "../types/regions.js";
 
 const tempDirs: string[] = [];
 
@@ -224,5 +229,150 @@ describe("GET /api/regions", () => {
     expect(nodesRes.status).toBe(200);
     const edgesRes = await request(app).get(manifestBody.artifacts.edges.url);
     expect(edgesRes.status).toBe(200);
+  });
+
+  it("traces fragmented regional lines and returns connected nodes via SQLite index", async () => {
+    const regionsRoot = await createTempRegionsFixture(true);
+    const runtimeRoot = await mkdtemp(path.join(os.tmpdir(), "mdq-regions-runtime-"));
+    tempDirs.push(runtimeRoot);
+
+    const manifestRaw = JSON.parse(
+      await (
+        await import("node:fs/promises")
+      ).readFile(path.join(regionsRoot, "poland", "manifest.json"), "utf-8"),
+    ) as { artifacts: { nodes: { sha256: string }; edges: { sha256: string } } };
+
+    const traceDir = path.join(runtimeRoot, "regions");
+    await mkdir(traceDir, { recursive: true });
+    const db = new DatabaseSync(path.join(traceDir, "poland_trace.sqlite"));
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE nodes (
+        id TEXT PRIMARY KEY, domain TEXT NOT NULL, node_type TEXT NOT NULL,
+        name TEXT, lon REAL NOT NULL, lat REAL NOT NULL, voltage TEXT,
+        operator TEXT, osm_id TEXT NOT NULL, grid_x INTEGER NOT NULL, grid_y INTEGER NOT NULL
+      );
+      CREATE TABLE edges (
+        edge_id TEXT PRIMARY KEY, osm_id TEXT NOT NULL, domain TEXT NOT NULL,
+        relation TEXT NOT NULL, name TEXT, voltage TEXT, operator TEXT,
+        start_lon REAL NOT NULL, start_lat REAL NOT NULL,
+        end_lon REAL NOT NULL, end_lat REAL NOT NULL,
+        start_gx INTEGER NOT NULL, start_gy INTEGER NOT NULL,
+        end_gx INTEGER NOT NULL, end_gy INTEGER NOT NULL,
+        geom_geojson TEXT NOT NULL
+      );
+    `);
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
+      "schema_version",
+      "regional_trace_sqlite/v1",
+    );
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
+      "nodes_sha256",
+      manifestRaw.artifacts.nodes.sha256,
+    );
+    db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
+      "edges_sha256",
+      manifestRaw.artifacts.edges.sha256,
+    );
+    db.prepare(
+      `INSERT INTO nodes (id, domain, node_type, name, lon, lat, voltage, operator, osm_id, grid_x, grid_y)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "osm:way:1",
+      "power",
+      "substation",
+      "GPZ Start",
+      18.5,
+      50.1,
+      "110000",
+      "PSE",
+      "1",
+      9250,
+      25050,
+    );
+    db.prepare(
+      `INSERT INTO nodes (id, domain, node_type, name, lon, lat, voltage, operator, osm_id, grid_x, grid_y)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      "osm:way:2",
+      "power",
+      "plant",
+      "Elektrownia End",
+      18.54,
+      50.1,
+      "110000",
+      "PGE",
+      "2",
+      9270,
+      25050,
+    );
+
+    const insertEdge = db.prepare(
+      `INSERT INTO edges (edge_id, osm_id, domain, relation, name, voltage, operator,
+        start_lon, start_lat, end_lon, end_lat, start_gx, start_gy, end_gx, end_gy, geom_geojson)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    insertEdge.run(
+      "osm:way:10",
+      "10",
+      "power",
+      "line",
+      "Linia 110kV",
+      "110000",
+      "PSE",
+      18.5,
+      50.1,
+      18.52,
+      50.1,
+      9250,
+      25050,
+      9260,
+      25050,
+      JSON.stringify({
+        type: "LineString",
+        coordinates: [
+          [18.5, 50.1],
+          [18.52, 50.1],
+        ],
+      }),
+    );
+    insertEdge.run(
+      "osm:way:11",
+      "11",
+      "power",
+      "line",
+      "Linia 110kV",
+      "110000",
+      "PSE",
+      18.52,
+      50.1,
+      18.54,
+      50.1,
+      9260,
+      25050,
+      9270,
+      25050,
+      JSON.stringify({
+        type: "LineString",
+        coordinates: [
+          [18.52, 50.1],
+          [18.54, 50.1],
+        ],
+      }),
+    );
+    db.close();
+
+    const app = createApp({ regionDataPaths: { regionsRoot, runtimeRoot } });
+    const traceRes = await request(app).get("/api/regions/poland/features/osm:way:10/trace");
+    expect(traceRes.status).toBe(200);
+    const traceBody = regionalTraceResponseSchema.parse(traceRes.body);
+    expect(traceBody.segments.map((s) => s.id).sort()).toEqual(["osm:way:10", "osm:way:11"]);
+    expect(traceBody.connected_nodes.map((n) => n.name).sort()).toEqual([
+      "Elektrownia End",
+      "GPZ Start",
+    ]);
+
+    const missingRes = await request(app).get("/api/regions/poland/features/osm:way:999/trace");
+    expect(missingRes.status).toBe(404);
   });
 });

@@ -21,7 +21,12 @@ import { firstProviderInteractiveLayerId, geometryBounds } from "../../component
 import type { SelectedProviderFeature } from "../../inspection";
 import { isPopupOnlyNetworkArtifact } from "../../presentationSemantics";
 import type { PreviewLayer } from "../../previewCatalog";
-import type { MapCircuit, MapCircuitMember, MapFeatureDetail } from "../../types/api";
+import type {
+  MapCircuit,
+  MapCircuitMember,
+  MapFeatureDetail,
+  RegionalTraceResponse,
+} from "../../types/api";
 
 function clearHighlightLayers(map: maplibregl.Map, layerIds: string[], sourceId: string): void {
   for (const layerId of layerIds) {
@@ -42,6 +47,7 @@ export function useMapSelectionHighlight({
   selectedDetail,
   selectedCircuit,
   selectedCircuitMember,
+  regionalTrace,
 }: {
   mapRef: MutableRefObject<maplibregl.Map | null>;
   mapReady: boolean;
@@ -50,6 +56,7 @@ export function useMapSelectionHighlight({
   selectedDetail: MapFeatureDetail | null;
   selectedCircuit: MapCircuit | null;
   selectedCircuitMember: MapCircuitMember | null;
+  regionalTrace?: RegionalTraceResponse | null;
 }): { zoomToSelected: () => void } {
   useEffect(() => {
     const map = mapRef.current;
@@ -61,23 +68,48 @@ export function useMapSelectionHighlight({
       [CIRCUIT_ENDPOINT_ID, CIRCUIT_LINE_ID, CIRCUIT_GLOW_OUTER_ID],
       CIRCUIT_SOURCE_ID,
     );
-    if (!selectedCircuit || selectedCircuitMember) {
+    const useAoiCircuit = Boolean(selectedCircuit && !selectedCircuitMember);
+    const useRegionalTrace = Boolean(
+      !useAoiCircuit && regionalTrace && regionalTrace.segments.length > 0,
+    );
+    if (!useAoiCircuit && !useRegionalTrace) {
       return;
     }
-    const members = selectedCircuit.members.filter((member) => member.geometry);
-    const lines = members.map((member) => ({
-      type: "Feature" as const,
-      properties: { source_id: member.source_id, role: member.role },
-      geometry: member.geometry!,
-    }));
-    const endpoints = members.flatMap((member) => {
-      const coordinates = member.geometry!.coordinates;
-      return [coordinates[0], coordinates.at(-1)!].map((coordinate) => ({
-        type: "Feature" as const,
-        properties: { source_id: member.source_id },
-        geometry: { type: "Point" as const, coordinates: coordinate },
-      }));
-    });
+    const lines = useAoiCircuit
+      ? selectedCircuit!.members
+          .filter((member) => member.geometry)
+          .map((member) => ({
+            type: "Feature" as const,
+            properties: { source_id: member.source_id, role: member.role },
+            geometry: member.geometry!,
+          }))
+      : regionalTrace!.segments.map((segment) => ({
+          type: "Feature" as const,
+          properties: { source_id: segment.id },
+          geometry: segment.geometry,
+        }));
+    const endpoints = useAoiCircuit
+      ? selectedCircuit!.members
+          .filter((member) => member.geometry)
+          .flatMap((member) => {
+            const coordinates = member.geometry!.coordinates;
+            return [coordinates[0], coordinates.at(-1)!].map((coordinate) => ({
+              type: "Feature" as const,
+              properties: { source_id: member.source_id },
+              geometry: { type: "Point" as const, coordinates: coordinate },
+            }));
+          })
+      : regionalTrace!.connected_nodes.length > 0
+        ? regionalTrace!.connected_nodes.map((node) => ({
+            type: "Feature" as const,
+            properties: { source_id: node.id },
+            geometry: { type: "Point" as const, coordinates: [node.lon, node.lat] },
+          }))
+        : [regionalTrace!.endpoints.start, regionalTrace!.endpoints.end].map((coordinate) => ({
+            type: "Feature" as const,
+            properties: { source_id: regionalTrace!.feature_id },
+            geometry: { type: "Point" as const, coordinates: coordinate },
+          }));
     map.addSource(CIRCUIT_SOURCE_ID, {
       type: "geojson",
       data: { type: "FeatureCollection", features: [...lines, ...endpoints] },
@@ -125,7 +157,7 @@ export function useMapSelectionHighlight({
         "circle-stroke-width": 2,
       },
     });
-  }, [mapReady, selectedCircuit, selectedCircuitMember, layers, mapRef]);
+  }, [mapReady, selectedCircuit, selectedCircuitMember, regionalTrace, layers, mapRef]);
 
   useEffect(() => {
     const map = mapRef.current;

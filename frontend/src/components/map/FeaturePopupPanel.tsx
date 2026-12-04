@@ -2,7 +2,12 @@ import { Fragment } from "react";
 
 import type { SelectedProviderFeature } from "../../inspection";
 import { popupDetails } from "../../previewCatalog";
-import type { MapCircuit, MapCircuitMember, MapFeatureDetail } from "../../types/api";
+import type {
+  MapCircuit,
+  MapCircuitMember,
+  MapFeatureDetail,
+  RegionalTraceResponse,
+} from "../../types/api";
 import { CloseButton } from "../CloseButton";
 import type { PowerPopupState, RelatedLine } from "./constants";
 import {
@@ -22,6 +27,8 @@ export function FeaturePopupPanel({
   selectedLineDetail,
   unavailableLineDetailForSourceId,
   powerPopup,
+  regionalTrace,
+  regionalTraceLoading,
   onClose,
   onSelectCircuitLine,
   onDeselectCircuitMember,
@@ -35,6 +42,8 @@ export function FeaturePopupPanel({
   selectedLineDetail: MapFeatureDetail | null;
   unavailableLineDetailForSourceId: string | null;
   powerPopup: PowerPopupState | null;
+  regionalTrace?: RegionalTraceResponse | null;
+  regionalTraceLoading?: boolean;
   onClose: () => void;
   onSelectCircuitLine: (line: RelatedLine) => void;
   onDeselectCircuitMember: () => void;
@@ -212,17 +221,66 @@ export function FeaturePopupPanel({
 
       {!aoiId && feature.geometry?.type === "LineString" && (
         <section className="mapFeaturePanelSection">
-          <span className="mapFeaturePanelSectionTitle">Line endpoints</span>
-          <dl className="mapFeaturePanelDl">
-            <dt>start</dt>
-            <dd>{feature.geometry.coordinates[0].map((c) => c.toFixed(5)).join(", ")}</dd>
-            <dt>end</dt>
-            <dd>
-              {((feature.geometry.coordinates as number[][]).at(-1) ?? [])
-                .map((c) => c.toFixed(5))
-                .join(", ")}
-            </dd>
-          </dl>
+          <span className="mapFeaturePanelSectionTitle">
+            {regionalTraceLoading
+              ? "Tracing connected line & nodes…"
+              : regionalTrace && regionalTrace.connected_nodes.length > 0
+                ? `Connected nodes (${regionalTrace.connected_nodes.length})`
+                : "Line endpoints"}
+          </span>
+          {regionalTraceLoading ? (
+            <small className="muted">Querying regional graph index…</small>
+          ) : regionalTrace && regionalTrace.connected_nodes.length > 0 ? (
+            <div className="popupCircuitList">
+              {regionalTrace.connected_nodes.map((node) => {
+                const nodeOsmMatch = /^osm:(node|way|relation):(\d+)$/.exec(node.id);
+                const nodeOsmUrl = nodeOsmMatch
+                  ? `https://www.openstreetmap.org/${nodeOsmMatch[1]}/${nodeOsmMatch[2]}`
+                  : null;
+                return (
+                  <div key={node.id} className="popupCircuitButton">
+                    <strong>
+                      {node.name ?? node.node_type.replaceAll("_", " ")}{" "}
+                      <small>({node.node_type.replaceAll("_", " ")})</small>
+                    </strong>
+                    <small>
+                      {[
+                        node.voltage ? formatVoltage(node.voltage) : null,
+                        node.operator,
+                        nodeOsmUrl ? null : node.id,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      {nodeOsmUrl && (
+                        <>
+                          {node.voltage || node.operator ? " · " : ""}
+                          <a href={nodeOsmUrl} target="_blank" rel="noreferrer">
+                            OSM {nodeOsmMatch![1]}/{nodeOsmMatch![2]}
+                          </a>
+                        </>
+                      )}
+                    </small>
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <dl className="mapFeaturePanelDl">
+              <dt>start</dt>
+              <dd>{feature.geometry.coordinates[0].map((c) => c.toFixed(5)).join(", ")}</dd>
+              <dt>end</dt>
+              <dd>
+                {((feature.geometry.coordinates as number[][]).at(-1) ?? [])
+                  .map((c) => c.toFixed(5))
+                  .join(", ")}
+              </dd>
+            </dl>
+          )}
+          {regionalTrace && regionalTrace.segments.length > 1 && (
+            <small className="muted">
+              Joined {regionalTrace.segments.length} connected OSM segments on map.
+            </small>
+          )}
         </section>
       )}
 

@@ -8,9 +8,14 @@ import {
   getRegionPmtilesRange,
   listRegions,
   type RegionDataPaths,
+  traceRegionFeature,
 } from "../services/regionalService.js";
 import { providerErrorSchema } from "../types/provider.js";
-import { regionalListResponseSchema, regionalManifestSchema } from "../types/regions.js";
+import {
+  regionalListResponseSchema,
+  regionalManifestSchema,
+  regionalTraceResponseSchema,
+} from "../types/regions.js";
 import { matchesIfNoneMatch, respondWithProviderError } from "./aoi/shared.js";
 
 const PMTILES_CORS_HEADERS = {
@@ -136,6 +141,19 @@ export function createRegionsRouter(options?: { regionDataPaths?: RegionDataPath
         "cache-control": "public, max-age=0, must-revalidate",
       });
       response.sendFile(artifact.filePath);
+    } catch (error) {
+      respondWithProviderError(response, error);
+    }
+  });
+
+  router.get("/:regionId/features/:featureId/trace", async (request, response) => {
+    try {
+      const trace = await traceRegionFeature(
+        request.params.regionId,
+        request.params.featureId,
+        dataPaths,
+      );
+      response.status(200).json(regionalTraceResponseSchema.parse(trace));
     } catch (error) {
       respondWithProviderError(response, error);
     }

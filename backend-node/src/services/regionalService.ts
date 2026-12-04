@@ -6,6 +6,7 @@ import {
   type RegionalManifest,
   regionalManifestSchema,
   type RegionalSummary,
+  type RegionalTraceResponse,
 } from "../types/regions.js";
 import {
   isMissingFile,
@@ -19,12 +20,17 @@ import {
   resolvePackPath,
   validateIdentifier,
 } from "./providerPaths.js";
+import { ensureRegionTraceIndex, queryRegionalTrace } from "./regionalTraceService.js";
 
 export const defaultRegionsRoot =
   process.env.MDQ_REGIONS_ROOT ?? path.join(projectRoot, "backend", "data", "regions");
 
+export const defaultRuntimeRoot =
+  process.env.MDQ_RUNTIME_ROOT ?? path.join(projectRoot, "backend", "data", "runtime");
+
 export type RegionDataPaths = ProviderDataPaths & {
   regionsRoot?: string;
+  runtimeRoot?: string;
 };
 
 export type RegionPmtilesInfo = {
@@ -50,6 +56,10 @@ export type RegionArtifactFile = {
 
 function regionsRootFor(dataPaths?: RegionDataPaths): string {
   return dataPaths?.regionsRoot ?? defaultRegionsRoot;
+}
+
+function runtimeRootFor(dataPaths?: RegionDataPaths): string {
+  return dataPaths?.runtimeRoot ?? defaultRuntimeRoot;
 }
 
 async function assertOpenStreetMapRegistryEligible(dataPaths?: RegionDataPaths): Promise<void> {
@@ -212,4 +222,22 @@ export async function getRegionArtifactFile(
     sizeBytes: fileStat.size,
     etag: `"${matched.sha256}"`,
   };
+}
+
+export async function traceRegionFeature(
+  regionId: string,
+  featureId: string,
+  dataPaths?: RegionDataPaths,
+): Promise<RegionalTraceResponse> {
+  validateIdentifier(regionId, "regionId");
+  const manifest = await getRegionManifest(regionId, dataPaths);
+  const regionRoot = resolvePackPath(regionsRootFor(dataPaths), regionId);
+  const sqlitePath = await ensureRegionTraceIndex(
+    regionId,
+    manifest,
+    regionRoot,
+    runtimeRootFor(dataPaths),
+    projectRoot,
+  );
+  return queryRegionalTrace(sqlitePath, regionId, featureId);
 }

@@ -56,6 +56,43 @@ export const regionalListResponseSchema = z.object({
   regions: z.array(regionalSummarySchema),
 });
 
+export const regionalTraceSegmentSchema = z.object({
+  id: z.string().min(1),
+  osm_id: z.string().min(1),
+  name: z.string().nullable(),
+  voltage: z.string().nullable(),
+  operator: z.string().nullable(),
+  geometry: z.object({
+    type: z.literal("LineString"),
+    coordinates: z.array(z.tuple([z.number(), z.number()])).min(2),
+  }),
+});
+
+export const regionalTraceNodeSchema = z.object({
+  id: z.string().min(1),
+  domain: providerIdentifierSchema,
+  node_type: z.string().min(1),
+  name: z.string().nullable(),
+  lon: z.number(),
+  lat: z.number(),
+  voltage: z.string().nullable(),
+  operator: z.string().nullable(),
+  osm_id: z.string(),
+});
+
+export const regionalTraceResponseSchema = z.object({
+  region_id: providerIdentifierSchema,
+  feature_id: z.string().min(1),
+  domain: providerIdentifierSchema,
+  segments: z.array(regionalTraceSegmentSchema),
+  connected_nodes: z.array(regionalTraceNodeSchema),
+  endpoints: z.object({
+    start: z.tuple([z.number(), z.number()]),
+    end: z.tuple([z.number(), z.number()]),
+  }),
+});
+
 export type RegionalManifest = z.infer<typeof regionalManifestSchema>;
 export type RegionalSummary = z.infer<typeof regionalSummarySchema>;
 export type RegionalListResponse = z.infer<typeof regionalListResponseSchema>;
+export type RegionalTraceResponse = z.infer<typeof regionalTraceResponseSchema>;

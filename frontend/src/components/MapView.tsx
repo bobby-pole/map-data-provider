@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMapLayerSync } from "../hooks/map/useMapLayerSync";
 import { useMapSelectionHighlight } from "../hooks/map/useMapSelectionHighlight";
 import { usePowerCircuitPopup } from "../hooks/map/usePowerCircuitPopup";
+import { useRegionalLineTrace } from "../hooks/map/useRegionalLineTrace";
 import type { SelectedProviderFeature } from "../inspection";
 import { type KiutReferenceLayer } from "../kiutReference";
 import { type VisualBasemapMode } from "../mapStyle";
@@ -29,6 +30,7 @@ maplibregl.addProtocol("safe-raster", safeRasterProtocol);
 export type { AoiViewport };
 
 export function MapView({
+  regionId,
   aoiId,
   layers,
   transportRoadClasses,
@@ -49,6 +51,7 @@ export function MapView({
   onPickAoiPoint,
   onZoomChange,
 }: {
+  regionId?: string;
   aoiId?: string;
   layers: PreviewLayer[];
   transportRoadClasses: Record<TransportRoadClass, boolean>;
@@ -169,6 +172,10 @@ export function MapView({
       onCircuitChangeRef,
     },
   );
+  const { trace: regionalTrace, loading: regionalTraceLoading } = useRegionalLineTrace({
+    regionId: aoiId ? undefined : regionId,
+    selected,
+  });
 
   useMapLayerSync({
     mapRef,
@@ -191,6 +198,7 @@ export function MapView({
     selectedDetail,
     selectedCircuit,
     selectedCircuitMember,
+    regionalTrace,
   });
 
   const clearSelection = () => {
@@ -211,6 +219,8 @@ export function MapView({
           selectedLineDetail={selectedLineDetail}
           unavailableLineDetailForSourceId={unavailableLineDetailForSourceId}
           powerPopup={powerPopup}
+          regionalTrace={regionalTrace}
+          regionalTraceLoading={regionalTraceLoading}
           onClose={clearSelection}
           onSelectCircuitLine={(line) => {
             onCircuitChange(line.circuit);

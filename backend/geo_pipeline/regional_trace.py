@@ -15,9 +15,9 @@ from typing import Any
 import pyarrow.parquet as pq
 from shapely import wkb
 
-TRACE_INDEX_SCHEMA_VERSION = "regional_trace_sqlite/v1"
-GRID_SCALE = 500  # ~130-220 m grid cells at Polish latitudes
-ENDPOINT_SNAP_DEG = 0.0025  # ~200 m snap radius to match substation/plant representative points
+TRACE_INDEX_SCHEMA_VERSION = "regional_trace_sqlite/v2"
+GRID_SCALE = 250  # ~250-440 m grid cells at Polish latitudes
+ENDPOINT_SNAP_DEG = 0.004  # ~350 m snap radius to match large substation/plant centroids
 EDGE_CONTINUATION_DEG = 0.0005  # ~45 m max gap across split OSM ways / portals
 EXACT_MATCH_DEG = 0.00002  # ~2 m exact vertex match
 

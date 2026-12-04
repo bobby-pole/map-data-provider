@@ -264,7 +264,7 @@ describe("GET /api/regions", () => {
     `);
     db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
       "schema_version",
-      "regional_trace_sqlite/v1",
+      "regional_trace_sqlite/v2",
     );
     db.prepare("INSERT INTO meta (key, value) VALUES (?, ?)").run(
       "nodes_sha256",
@@ -287,8 +287,8 @@ describe("GET /api/regions", () => {
       "110000",
       "PSE",
       "1",
-      9250,
-      25050,
+      4625,
+      12525,
     );
     db.prepare(
       `INSERT INTO nodes (id, domain, node_type, name, lon, lat, voltage, operator, osm_id, grid_x, grid_y)
@@ -303,8 +303,8 @@ describe("GET /api/regions", () => {
       "110000",
       "PGE",
       "2",
-      9270,
-      25050,
+      4635,
+      12525,
     );
 
     const insertEdge = db.prepare(
@@ -324,10 +324,10 @@ describe("GET /api/regions", () => {
       50.1,
       18.52,
       50.1,
-      9250,
-      25050,
-      9260,
-      25050,
+      4625,
+      12525,
+      4630,
+      12525,
       JSON.stringify({
         type: "LineString",
         coordinates: [
@@ -348,10 +348,10 @@ describe("GET /api/regions", () => {
       50.1,
       18.54,
       50.1,
-      9260,
-      25050,
-      9270,
-      25050,
+      4630,
+      12525,
+      4635,
+      12525,
       JSON.stringify({
         type: "LineString",
         coordinates: [

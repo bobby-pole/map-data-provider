@@ -10,9 +10,9 @@ import { runtimePythonExecutable } from "./runtimePython.js";
 
 const execFileAsync = promisify(execFile);
 
-const TRACE_INDEX_SCHEMA_VERSION = "regional_trace_sqlite/v1";
-const GRID_SCALE = 500;
-const ENDPOINT_SNAP_DEG = 0.0025;
+const TRACE_INDEX_SCHEMA_VERSION = "regional_trace_sqlite/v2";
+const GRID_SCALE = 250;
+const ENDPOINT_SNAP_DEG = 0.004;
 const EDGE_CONTINUATION_DEG = 0.0005;
 const EXACT_MATCH_DEG = 0.00002;
 const TERMINAL_NODE_TYPES = new Set([
@@ -137,35 +137,44 @@ export async function ensureRegionTraceIndex(
   }
 
   const buildPromise = (async () => {
-    await mkdir(traceDir, { recursive: true });
-    const backendDir = path.join(projectRoot, "backend");
-    const pythonBin = runtimePythonExecutable(backendDir);
-    const nodesPath = path.join(regionRoot, manifest.artifacts.nodes.path);
-    const edgesPath = path.join(regionRoot, manifest.artifacts.edges.path);
-    await execFileAsync(
-      pythonBin,
-      [
-        "-m",
-        "geo_pipeline.regional_trace",
-        "build",
-        "--nodes",
-        nodesPath,
-        "--edges",
-        edgesPath,
-        "--sqlite",
-        sqlitePath,
-        "--nodes-sha256",
-        manifest.artifacts.nodes.sha256,
-        "--edges-sha256",
-        manifest.artifacts.edges.sha256,
-      ],
-      {
-        cwd: backendDir,
-        env: { ...process.env, PYTHONPATH: backendDir },
-        timeout: 120_000,
-      },
-    );
-    return sqlitePath;
+    try {
+      await mkdir(traceDir, { recursive: true });
+      const backendDir = process.env.MDQ_BACKEND_DIR ?? path.join(projectRoot, "backend");
+      const pythonBin = runtimePythonExecutable(backendDir);
+      const nodesPath = path.join(regionRoot, manifest.artifacts.nodes.path);
+      const edgesPath = path.join(regionRoot, manifest.artifacts.edges.path);
+      await execFileAsync(
+        pythonBin,
+        [
+          "-m",
+          "geo_pipeline.regional_trace",
+          "build",
+          "--nodes",
+          nodesPath,
+          "--edges",
+          edgesPath,
+          "--sqlite",
+          sqlitePath,
+          "--nodes-sha256",
+          manifest.artifacts.nodes.sha256,
+          "--edges-sha256",
+          manifest.artifacts.edges.sha256,
+        ],
+        {
+          cwd: backendDir,
+          env: { ...process.env, PYTHONPATH: backendDir },
+          timeout: 120_000,
+        },
+      );
+      return sqlitePath;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      console.error(`[regionalTrace] Failed to build trace index for '${regionId}':`, detail);
+      throw new ProviderDataError(
+        "worker_failed",
+        `Failed to build regional trace index for '${regionId}': ${detail}`,
+      );
+    }
   })().finally(() => {
     inFlightIndexBuilds.delete(sqlitePath);
   });

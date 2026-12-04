@@ -6,6 +6,7 @@ import type {
   MapCircuit,
   MapCircuitMember,
   MapFeatureDetail,
+  RegionalTraceNode,
   RegionalTraceResponse,
 } from "../../types/api";
 import { CloseButton } from "../CloseButton";
@@ -29,6 +30,7 @@ export function FeaturePopupPanel({
   powerPopup,
   regionalTrace,
   regionalTraceLoading,
+  onFocusNode,
   onClose,
   onSelectCircuitLine,
   onDeselectCircuitMember,
@@ -44,6 +46,7 @@ export function FeaturePopupPanel({
   powerPopup: PowerPopupState | null;
   regionalTrace?: RegionalTraceResponse | null;
   regionalTraceLoading?: boolean;
+  onFocusNode?: (node: RegionalTraceNode) => void;
   onClose: () => void;
   onSelectCircuitLine: (line: RelatedLine) => void;
   onDeselectCircuitMember: () => void;
@@ -238,7 +241,12 @@ export function FeaturePopupPanel({
                   ? `https://www.openstreetmap.org/${nodeOsmMatch[1]}/${nodeOsmMatch[2]}`
                   : null;
                 return (
-                  <div key={node.id} className="popupCircuitButton">
+                  <button
+                    key={node.id}
+                    type="button"
+                    className="popupCircuitButton"
+                    onClick={() => onFocusNode?.(node)}
+                  >
                     <strong>
                       {node.name ?? node.node_type.replaceAll("_", " ")}{" "}
                       <small>({node.node_type.replaceAll("_", " ")})</small>
@@ -247,20 +255,25 @@ export function FeaturePopupPanel({
                       {[
                         node.voltage ? formatVoltage(node.voltage) : null,
                         node.operator,
-                        nodeOsmUrl ? null : node.id,
+                        "Fly to node",
                       ]
                         .filter(Boolean)
                         .join(" · ")}
                       {nodeOsmUrl && (
                         <>
-                          {node.voltage || node.operator ? " · " : ""}
-                          <a href={nodeOsmUrl} target="_blank" rel="noreferrer">
+                          {" · "}
+                          <a
+                            href={nodeOsmUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             OSM {nodeOsmMatch![1]}/{nodeOsmMatch![2]}
                           </a>
                         </>
                       )}
                     </small>
-                  </div>
+                  </button>
                 );
               })}
             </div>

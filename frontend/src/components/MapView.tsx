@@ -221,6 +221,17 @@ export function MapView({
           powerPopup={powerPopup}
           regionalTrace={regionalTrace}
           regionalTraceLoading={regionalTraceLoading}
+          onFocusNode={(node) => {
+            const map = mapRef.current;
+            if (!map) {
+              return;
+            }
+            map.flyTo({
+              center: [node.lon, node.lat],
+              zoom: Math.max(map.getZoom(), 14),
+              essential: true,
+            });
+          }}
           onClose={clearSelection}
           onSelectCircuitLine={(line) => {
             onCircuitChange(line.circuit);

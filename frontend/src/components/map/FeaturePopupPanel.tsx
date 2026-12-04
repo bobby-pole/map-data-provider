@@ -14,6 +14,7 @@ import {
 } from "./mapHelpers";
 
 export function FeaturePopupPanel({
+  aoiId,
   selected,
   selectedDetail,
   selectedCircuit,
@@ -26,6 +27,7 @@ export function FeaturePopupPanel({
   onDeselectCircuitMember,
   onZoom,
 }: {
+  aoiId?: string;
   selected: SelectedProviderFeature;
   selectedDetail: MapFeatureDetail | null;
   selectedCircuit: MapCircuit | null;
@@ -153,11 +155,13 @@ export function FeaturePopupPanel({
         {sourceLink ? (
           <span className="mapFeaturePanelSourceId">
             <a href={sourceLink} target="_blank" rel="noreferrer">
-              {sourceId}
+              {sourceId || osmPath}
             </a>
           </span>
         ) : (
-          sourceId && <span className="mapFeaturePanelSourceId">{sourceId}</span>
+          (sourceId || typeof properties.id === "string") && (
+            <span className="mapFeaturePanelSourceId">{sourceId || String(properties.id)}</span>
+          )
         )}
 
         {extLinks.length > 0 && (
@@ -206,7 +210,23 @@ export function FeaturePopupPanel({
         </section>
       )}
 
-      {isPower && (
+      {!aoiId && feature.geometry?.type === "LineString" && (
+        <section className="mapFeaturePanelSection">
+          <span className="mapFeaturePanelSectionTitle">Line endpoints</span>
+          <dl className="mapFeaturePanelDl">
+            <dt>start</dt>
+            <dd>{feature.geometry.coordinates[0].map((c) => c.toFixed(5)).join(", ")}</dd>
+            <dt>end</dt>
+            <dd>
+              {((feature.geometry.coordinates as number[][]).at(-1) ?? [])
+                .map((c) => c.toFixed(5))
+                .join(", ")}
+            </dd>
+          </dl>
+        </section>
+      )}
+
+      {aoiId && isPower && (
         <section className="mapFeaturePanelSection">
           <span className="mapFeaturePanelSectionTitle">Verified circuit lines</span>
           {!relevantPowerPopup || relevantPowerPopup.state === "loading" ? (

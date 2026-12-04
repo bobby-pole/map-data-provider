@@ -203,6 +203,7 @@ export function MapView({
     <div className="mapPanel">
       {selected && (
         <FeaturePopupPanel
+          aoiId={aoiId}
           selected={selected}
           selectedDetail={selectedDetail}
           selectedCircuit={selectedCircuit}

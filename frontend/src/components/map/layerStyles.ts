@@ -199,6 +199,8 @@ export function addProviderPresentationLayer(
       filter: ["==", ["geometry-type"], "Polygon"],
       paint: { "line-color": color, "line-width": 2, "line-opacity": 0.86 },
     });
+    const baseSymbolSize = pointSymbolSize(layer);
+    const lowZoom = Math.max(5, minzoom);
     map.addLayer({
       id,
       type: "symbol",
@@ -208,9 +210,17 @@ export function addProviderPresentationLayer(
       filter: ["in", ["geometry-type"], ["literal", ["Point", "Polygon"]]],
       layout: {
         "icon-image": pointSymbolExpression(layer),
-        "icon-size": pointSymbolSize(layer),
-        "icon-allow-overlap": false,
-        "icon-ignore-placement": false,
+        "icon-size": [
+          "interpolate",
+          ["linear"],
+          ["zoom"],
+          lowZoom,
+          Number((baseSymbolSize * 0.55).toFixed(2)),
+          13,
+          baseSymbolSize,
+        ],
+        "icon-allow-overlap": ["step", ["zoom"], false, 13, true],
+        "icon-ignore-placement": ["step", ["zoom"], false, 13, true],
       },
     });
     return;

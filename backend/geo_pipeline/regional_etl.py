@@ -530,6 +530,7 @@ class _StreamingRegionalWriter:
             max_lat=self.max_lat,
         )
 
+        archive_max_zoom = _read_pmtiles_max_zoom(self.pmtiles_path, fallback=14)
         pmtiles_layers = []
         for source_layer in sorted(self.layer_files):
             spec = REGIONAL_LAYER_SPECS[source_layer]
@@ -539,7 +540,7 @@ class _StreamingRegionalWriter:
                     "domain": spec[0],
                     "geometry": _geometry_kind(self.layer_geom_types.get(source_layer, set())),
                     "min_zoom": spec[2],
-                    "max_zoom": spec[3],
+                    "max_zoom": max(spec[3], archive_max_zoom),
                     "presentation_only": spec[1],
                     "feature_count": self.layer_counts[source_layer],
                 }
@@ -585,6 +586,18 @@ class _StreamingRegionalWriter:
         manifest_path = self.output_dir / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "utf-8")
         return manifest
+
+
+def _read_pmtiles_max_zoom(pmtiles_path: Path, *, fallback: int) -> int:
+    """Read max_zoom from a PMTiles v3 header (byte 101) when available."""
+    try:
+        with pmtiles_path.open("rb") as handle:
+            header = handle.read(102)
+    except OSError:
+        return fallback
+    if len(header) >= 102 and header[:7] == b"PMTiles" and header[7] == 3:
+        return max(fallback, int(header[101]))
+    return fallback
 
 
 def _resolve_manifest_bbox(

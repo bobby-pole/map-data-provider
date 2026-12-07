@@ -203,10 +203,15 @@ export function pointSymbolKind(layer: PreviewLayer): MapSymbolKind {
 }
 
 export function pointSymbolExpression(layer: PreviewLayer): string | ExpressionSpecification {
+  const typeExpr: ExpressionSpecification = [
+    "coalesce",
+    ["get", "asset_type"],
+    ["get", "node_type"],
+  ];
   if (layer.artifact.artifact_id === "power.assets") {
     return [
       "match",
-      ["get", "asset_type"],
+      typeExpr,
       "substation",
       mapSymbolImageId("power-substation"),
       "transformer",
@@ -234,12 +239,42 @@ export function pointSymbolExpression(layer: PreviewLayer): string | ExpressionS
       mapSymbolImageId("generic"),
     ] as ExpressionSpecification;
   }
+  if (layer.artifact.artifact_id === "emergency.facilities") {
+    return [
+      "match",
+      typeExpr,
+      "hospital",
+      mapSymbolImageId("hospital"),
+      "fire_service",
+      mapSymbolImageId("fire-station"),
+      "police",
+      mapSymbolImageId("police"),
+      "ambulance_rescue",
+      mapSymbolImageId("ambulance"),
+      mapSymbolImageId("hospital"),
+    ] as ExpressionSpecification;
+  }
+  if (layer.artifact.artifact_id === "public.administration") {
+    return [
+      "match",
+      typeExpr,
+      "administration",
+      mapSymbolImageId("townhall"),
+      "education",
+      mapSymbolImageId("school"),
+      "post",
+      mapSymbolImageId("post-office"),
+      "community_social",
+      mapSymbolImageId("library"),
+      mapSymbolImageId("townhall"),
+    ] as ExpressionSpecification;
+  }
   if (layer.artifact.artifact_id !== "power.supports") {
     return mapSymbolImageId(pointSymbolKind(layer));
   }
   return [
     "match",
-    ["get", "asset_type"],
+    typeExpr,
     "tower",
     mapSymbolImageId("power-tower"),
     "portal",

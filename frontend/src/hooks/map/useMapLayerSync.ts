@@ -111,8 +111,6 @@ export function useMapLayerSync({
         url: `pmtiles://${new URL(archiveUrl, window.location.origin).toString()}`,
         attribution:
           archiveLayers[0]?.artifact.attribution_html ?? archiveLayers[0]?.artifact.attribution,
-        minzoom: archiveLayers[0]?.archiveMinZoom ?? 0,
-        maxzoom: archiveLayers[0]?.archiveMaxZoom ?? 22,
       });
       archiveLayers.forEach((layer, index) =>
         addProviderPresentationLayer(map, layer, index, sourceId, transportRoadClasses),

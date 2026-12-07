@@ -230,8 +230,9 @@ export function addProviderPresentationLayer(
           13,
           baseSymbolSize,
         ],
-        "icon-allow-overlap": ["step", ["zoom"], false, 13, true],
-        "icon-ignore-placement": ["step", ["zoom"], false, 13, true],
+        "icon-allow-overlap": false,
+        "icon-ignore-placement": false,
+        "icon-padding": ["step", ["zoom"], 4, 14, 0],
       },
     });
     return;

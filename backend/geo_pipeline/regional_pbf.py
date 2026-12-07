@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from shapely import wkb
+from shapely.geometry import Polygon
 from shapely.geometry.base import BaseGeometry
 
 from geo_pipeline.source_registry import load_source_registry
@@ -175,6 +176,21 @@ def resolve_pbf_input(
     return target_path
 
 
+_LINEAR_POWER_VALUES = frozenset({"line", "minor_line", "cable"})
+
+
+def _is_linear_way(tags: dict[str, str]) -> bool:
+    if tags.get("area") == "yes":
+        return False
+    return bool(
+        tags.get("highway")
+        or tags.get("railway")
+        or tags.get("waterway")
+        or tags.get("pipeline")
+        or tags.get("power") in _LINEAR_POWER_VALUES
+    )
+
+
 def stream_pbf_features(
     pbf_path: Path,
     consumer: Callable[[RegionalOsmFeature], None],
@@ -228,12 +244,18 @@ def stream_pbf_features(
             if tag_filter is not None and not tag_filter(tags):
                 return
             try:
-                if w.is_closed() and len(w.nodes) >= 4 and tags.get("area") != "no":
-                    geom = wkb.loads(bytes.fromhex(wkb_factory.create_multipolygon(w)))
-                else:
-                    geom = wkb.loads(bytes.fromhex(wkb_factory.create_linestring(w)))
+                line = wkb.loads(bytes.fromhex(wkb_factory.create_linestring(w)))
             except Exception:
                 return
+            if (
+                w.is_closed()
+                and len(w.nodes) >= 4
+                and tags.get("area") != "no"
+                and not _is_linear_way(tags)
+            ):
+                geom: BaseGeometry = Polygon(line.coords)
+            else:
+                geom = line
             consumer(RegionalOsmFeature("way", w.id, tags, geom))
             emitted += 1
             _maybe_report_progress()

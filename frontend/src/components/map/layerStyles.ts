@@ -181,13 +181,24 @@ export function addProviderPresentationLayer(
 
   if (!isLinePresentationLayer(sourceLayer)) {
     const minzoom = layer.minZoom ?? (POINT_LOW_MINZOOM_DOMAINS.has(layer.domain) ? 9 : 12);
+    const excludeRegionalGenerators = artifactId === "power.assets";
+    const polygonFilter: FilterSpecification = excludeRegionalGenerators
+      ? ["all", ["==", ["geometry-type"], "Polygon"], ["!=", ["get", "node_type"], "generator"]]
+      : ["==", ["geometry-type"], "Polygon"];
+    const symbolFilter: FilterSpecification = excludeRegionalGenerators
+      ? [
+          "all",
+          ["in", ["geometry-type"], ["literal", ["Point", "Polygon"]]],
+          ["!=", ["get", "node_type"], "generator"],
+        ]
+      : ["in", ["geometry-type"], ["literal", ["Point", "Polygon"]]];
     map.addLayer({
       id: `${id}-fill`,
       type: "fill",
       source: sourceId,
       "source-layer": sourceLayer,
       minzoom,
-      filter: ["==", ["geometry-type"], "Polygon"],
+      filter: polygonFilter,
       paint: { "fill-color": color, "fill-opacity": 0.22 },
     });
     map.addLayer({
@@ -196,7 +207,7 @@ export function addProviderPresentationLayer(
       source: sourceId,
       "source-layer": sourceLayer,
       minzoom,
-      filter: ["==", ["geometry-type"], "Polygon"],
+      filter: polygonFilter,
       paint: { "line-color": color, "line-width": 2, "line-opacity": 0.86 },
     });
     const baseSymbolSize = pointSymbolSize(layer);
@@ -207,7 +218,7 @@ export function addProviderPresentationLayer(
       source: sourceId,
       "source-layer": sourceLayer,
       minzoom,
-      filter: ["in", ["geometry-type"], ["literal", ["Point", "Polygon"]]],
+      filter: symbolFilter,
       layout: {
         "icon-image": pointSymbolExpression(layer),
         "icon-size": [

@@ -245,6 +245,8 @@ export function pointSymbolExpression(layer: PreviewLayer): string | ExpressionS
       typeExpr,
       "hospital",
       mapSymbolImageId("hospital"),
+      "clinic",
+      mapSymbolImageId("hospital"),
       "fire_service",
       mapSymbolImageId("fire-station"),
       "police",

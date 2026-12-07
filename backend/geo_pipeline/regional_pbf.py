@@ -292,8 +292,8 @@ def run_tippecanoe(
     output_pmtiles: Path,
     min_zoom: int = 5,
     max_zoom: int = 14,
-    maximum_tile_bytes: int = 1_500_000,
-    drop_rate: float = 1.5,
+    maximum_tile_bytes: int = 2_000_000,
+    drop_rate: float = 1.2,
     read_parallel: bool = True,
     temp_dir: Path | None = None,
     extra_args: Sequence[str] = (),
@@ -318,6 +318,7 @@ def run_tippecanoe(
         f"--drop-rate={drop_rate}",
         "--drop-densest-as-needed",
         "--extend-zooms-if-still-dropping",
+        "--no-tiny-polygon-reduction",
         "--attribution",
         OSM_ATTRIBUTION,
     ]

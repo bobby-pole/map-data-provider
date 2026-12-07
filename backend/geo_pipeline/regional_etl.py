@@ -69,7 +69,7 @@ PHYSICAL_EDGE_DOMAINS = frozenset(
 CRITICAL_DOMAINS = frozenset({"power", "emergency", "water", "gas", "district_heating", "telecom"})
 
 POWER_LINE_VALUES = frozenset({"line", "minor_line", "cable"})
-POWER_ASSET_VALUES = frozenset({"substation", "plant", "generator", "transformer", "switch"})
+POWER_ASSET_VALUES = frozenset({"substation", "plant", "transformer", "switch"})
 POWER_SUPPORT_VALUES = frozenset({"tower", "pole", "portal", "utility_pole"})
 
 REGIONAL_RELEVANT_TAG_KEYS: tuple[str, ...] = (
@@ -204,6 +204,10 @@ def _classify_power(tags: dict[str, Any], geom_type: str) -> tuple[str, str] | N
     return None
 
 
+def _is_medical_clinic(tags: dict[str, Any]) -> bool:
+    return tags.get("amenity") == "clinic" or tags.get("healthcare") in {"clinic", "centre"}
+
+
 def is_relevant_regional_tags(tags: dict[str, Any]) -> bool:
     """Fast tag-only pre-filter used while streaming `.osm.pbf` before WKB decoding."""
 
@@ -211,6 +215,8 @@ def is_relevant_regional_tags(tags: dict[str, Any]) -> bool:
     if isinstance(power_tag, str) and power_tag not in POWER_SUPPORT_VALUES:
         if power_tag in POWER_LINE_VALUES or power_tag in POWER_ASSET_VALUES:
             return True
+    if _is_medical_clinic(tags):
+        return True
     return any(classifier(tags) is not None for _, classifier in _DOMAIN_CLASSIFIERS)
 
 
@@ -226,6 +232,9 @@ def _classify_feature(
     if power_match is not None:
         source_layer, node_type = power_match
         return source_layer, "power", node_type, False
+
+    if _is_medical_clinic(tags):
+        return "emergency_facilities", "emergency", "clinic", False
 
     is_line = geom_type in {"LineString", "MultiLineString"}
     for domain, classifier in _DOMAIN_CLASSIFIERS:

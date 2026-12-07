@@ -435,6 +435,8 @@ export default function App() {
               )}
               {activePanel === "metrics" && (
                 <DeliveryMetricsPanel
+                  mode={effectiveMode}
+                  regionalManifest={regionalManifest}
                   aoiId={aoiId}
                   refreshToken={runtimeResult?.cached_at ?? null}
                 />

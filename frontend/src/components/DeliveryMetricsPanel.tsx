@@ -1,21 +1,26 @@
 import { useEffect, useState } from "react";
 
-import { DEFAULT_DELIVERY_AOI_ID, isRuntimeAcquisitionReport } from "../deliveryReport";
-import type { DeliveryMetricsResponse } from "../types/api";
+import { DEFAULT_DELIVERY_AOI_ID, reportTargetKind } from "../deliveryReport";
+import type { DeliveryMetricsResponse, RegionalManifest } from "../types/api";
 import { RuntimeAcquisitionEvidencePanel } from "./RuntimeAcquisitionEvidencePanel";
 
 export function DeliveryMetricsPanel({
+  mode = "aoi",
+  regionalManifest = null,
   aoiId = DEFAULT_DELIVERY_AOI_ID,
   refreshToken = null,
 }: {
+  mode?: "regional" | "aoi";
+  regionalManifest?: RegionalManifest | null;
   aoiId?: string | null;
   refreshToken?: string | null;
 }) {
   const [metrics, setMetrics] = useState<DeliveryMetricsResponse | null>(null);
   const [state, setState] = useState<"loading" | "unavailable" | "error">("loading");
+  const targetKind = reportTargetKind(mode, aoiId);
 
   useEffect(() => {
-    if (isRuntimeAcquisitionReport(aoiId)) {
+    if (targetKind !== "default_aoi") {
       return;
     }
     let cancelled = false;
@@ -44,9 +49,13 @@ export function DeliveryMetricsPanel({
     return () => {
       cancelled = true;
     };
-  }, [aoiId, refreshToken]);
+  }, [targetKind, aoiId, refreshToken]);
 
-  if (isRuntimeAcquisitionReport(aoiId)) {
+  if (targetKind === "regional") {
+    return <RegionalReport manifest={regionalManifest} />;
+  }
+
+  if (targetKind === "runtime_aoi") {
     return (
       <RuntimeAcquisitionEvidencePanel
         aoiId={aoiId ?? null}
@@ -161,6 +170,101 @@ export function DeliveryMetricsPanel({
   );
 }
 
+function RegionalReport({ manifest }: { manifest: RegionalManifest | null }) {
+  if (!manifest) {
+    return (
+      <section className="drawerSection deliveryMetrics" aria-live="polite">
+        <h2>Regional snapshot report</h2>
+        <p className="muted">No regional manifest is loaded for the active region.</p>
+      </section>
+    );
+  }
+
+  const domainsCount = new Set(manifest.pmtiles_layers.map((layer) => layer.domain)).size;
+  const totalFeatures = manifest.pmtiles_layers.reduce(
+    (sum, layer) => sum + layer.feature_count,
+    0,
+  );
+  const minZoom = manifest.pmtiles_layers.length
+    ? Math.min(...manifest.pmtiles_layers.map((layer) => layer.min_zoom))
+    : 5;
+  const maxZoom = manifest.pmtiles_layers.length
+    ? Math.max(...manifest.pmtiles_layers.map((layer) => layer.max_zoom))
+    : 14;
+  const parquetBytes = manifest.artifacts.nodes.size_bytes + manifest.artifacts.edges.size_bytes;
+
+  return (
+    <section className="drawerSection deliveryMetrics">
+      <h2>Regional snapshot report</h2>
+      <p className="muted">
+        Generated {formatDate(manifest.generated_at)} · {manifest.pmtiles_schema}
+      </p>
+      <dl className="deliveryIdentity">
+        <div>
+          <dt>Region</dt>
+          <dd>{manifest.region_id}</dd>
+        </div>
+        <div>
+          <dt>Source</dt>
+          <dd>
+            {manifest.source} ({manifest.source_confidence}) · {manifest.license}
+          </dd>
+        </div>
+        <div>
+          <dt>BBOX</dt>
+          <dd>{manifest.bbox.map((value) => value.toFixed(2)).join(", ")}</dd>
+        </div>
+      </dl>
+
+      <h3>Delivered snapshot</h3>
+      <div className="deliveryMetricGrid">
+        <Metric label="Domains" value={String(domainsCount)} />
+        <Metric label="PMTiles layers" value={String(manifest.pmtiles_layers.length)} />
+        <Metric label="Total features" value={totalFeatures.toLocaleString()} />
+        <Metric label="Zoom range" value={`z${minZoom}–z${maxZoom}`} />
+      </div>
+
+      <h3>Artifacts &amp; graph</h3>
+      <div className="deliveryMetricGrid">
+        <Metric
+          label="PMTiles archive"
+          value={formatBytes(manifest.artifacts.pmtiles.size_bytes)}
+        />
+        <Metric
+          label="Graph nodes"
+          value={manifest.artifacts.nodes.row_count?.toLocaleString() ?? "—"}
+        />
+        <Metric
+          label="Graph edges"
+          value={manifest.artifacts.edges.row_count?.toLocaleString() ?? "—"}
+        />
+        <Metric label="Parquet size" value={formatBytes(parquetBytes)} />
+      </div>
+
+      <details className="deliveryFixtureNote">
+        <summary>Layer breakdown ({manifest.pmtiles_layers.length})</summary>
+        <p>
+          {manifest.pmtiles_layers.map((layer) => (
+            <span key={layer.source_layer} style={{ display: "block" }}>
+              <strong>{layer.source_layer}</strong> ({layer.domain}):{" "}
+              {layer.feature_count.toLocaleString()} · z{layer.min_zoom}–z{layer.max_zoom}
+            </span>
+          ))}
+        </p>
+      </details>
+
+      <a
+        className="textButton deliveryRawLink"
+        href={`/api/regions/${encodeURIComponent(manifest.region_id)}/manifest`}
+        target="_blank"
+        rel="noreferrer"
+      >
+        Open raw manifest JSON
+      </a>
+    </section>
+  );
+}
+
 function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="deliveryMetric">
@@ -178,7 +282,10 @@ function formatBytes(value: number): string {
   if (value < 1024) {
     return `${value.toFixed(0)} B`;
   }
-  return `${(value / 1024).toFixed(1)} KiB`;
+  if (value < 1024 * 1024) {
+    return `${(value / 1024).toFixed(1)} KiB`;
+  }
+  return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function formatPercent(value: number): string {

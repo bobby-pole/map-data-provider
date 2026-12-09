@@ -117,14 +117,26 @@ export function MapView({
         ],
       },
     });
+    // Use gentler scroll-wheel and trackpad zoom rates so zooming feels smooth instead of jumpy.
+    map.scrollZoom.setWheelZoomRate(1 / 700);
+    map.scrollZoom.setZoomRate(1 / 140);
     mapRef.current = map;
+    let lastReportedZoom = Number(map.getZoom().toFixed(1));
+    const reportZoom = () => {
+      const nextZoom = Number(map.getZoom().toFixed(1));
+      if (nextZoom !== lastReportedZoom) {
+        lastReportedZoom = nextZoom;
+        onZoomChangeRef.current(nextZoom);
+      }
+    };
     void map.once("load", () => {
       void registerMapSymbols(map).finally(() => {
-        onZoomChangeRef.current(map.getZoom());
+        lastReportedZoom = Number(map.getZoom().toFixed(1));
+        onZoomChangeRef.current(lastReportedZoom);
         setMapReady(true);
       });
     });
-    map.on("zoom", () => onZoomChangeRef.current(map.getZoom()));
+    map.on("zoom", reportZoom);
     map.on("click", (event) => {
       if (pickingAoiRef.current) {
         onPickAoiPointRef.current({

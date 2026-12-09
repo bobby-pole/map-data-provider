@@ -124,6 +124,86 @@ export const voltageLineColor: ExpressionSpecification = [
   ],
 ] as ExpressionSpecification;
 
+type VoltageWidthStop = {
+  low: number;
+  medium: number;
+  high110: number;
+  high220: number;
+  high400: number;
+  other: number;
+};
+
+function voltageWidthExpression(stop: VoltageWidthStop): ExpressionSpecification {
+  return [
+    "case",
+    ["has", "voltage_bucket"],
+    [
+      "match",
+      ["get", "voltage_bucket"],
+      "low",
+      stop.low,
+      "medium",
+      stop.medium,
+      "high_110",
+      stop.high110,
+      "high_220",
+      stop.high220,
+      "high_400",
+      stop.high400,
+      stop.other,
+    ],
+    [
+      "step",
+      ["to-number", ["coalesce", ["get", "voltage"], ""], 0],
+      stop.other,
+      1,
+      stop.low,
+      1000,
+      stop.medium,
+      60000,
+      stop.high110,
+      180000,
+      stop.high220,
+      300000,
+      stop.high400,
+    ],
+  ] as ExpressionSpecification;
+}
+
+/** Scale power line width by both zoom level and voltage tier (inspired by OpenInfraMap). */
+export const voltageLineWidth: ExpressionSpecification = [
+  "interpolate",
+  ["exponential", 1.15],
+  ["zoom"],
+  5,
+  voltageWidthExpression({
+    low: 0.6,
+    medium: 0.8,
+    high110: 1.2,
+    high220: 1.6,
+    high400: 2.0,
+    other: 0.7,
+  }),
+  11,
+  voltageWidthExpression({
+    low: 1.1,
+    medium: 1.5,
+    high110: 2.4,
+    high220: 3.2,
+    high400: 4.0,
+    other: 1.2,
+  }),
+  16,
+  voltageWidthExpression({
+    low: 1.8,
+    medium: 2.6,
+    high110: 4.2,
+    high220: 5.6,
+    high400: 7.0,
+    other: 2.0,
+  }),
+] as ExpressionSpecification;
+
 export const roadLineColor: ExpressionSpecification = [
   "match",
   ["get", "road_class"],

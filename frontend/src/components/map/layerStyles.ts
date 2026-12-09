@@ -6,6 +6,7 @@ import {
   powerVoltageLabelMinZoom,
   roadLineColor,
   voltageLineColor,
+  voltageLineWidth,
 } from "../../mapStyle";
 import { pointSymbolExpression, pointSymbolSize } from "../../mapSymbols";
 import { layerPresentationSemantic } from "../../presentationSemantics";
@@ -94,7 +95,15 @@ function addPowerLineLayers(
     type: "line" as const,
     source: sourceId,
     "source-layer": sourceLayer,
-    paint: { "line-color": voltageLineColor, "line-width": 4.5, "line-opacity": 0.9 },
+    layout: {
+      "line-cap": "round" as const,
+      "line-join": "round" as const,
+    },
+    paint: {
+      "line-color": voltageLineColor,
+      "line-width": voltageLineWidth,
+      "line-opacity": 0.9,
+    },
   };
   map.addLayer({
     ...base,

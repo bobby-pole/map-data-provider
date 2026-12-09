@@ -11,6 +11,7 @@ import {
   supportStyle,
   visualBasemapOptions,
   voltageLineColor,
+  voltageLineWidth,
 } from "./mapStyle";
 
 describe("MapLibre presentation style policy", () => {
@@ -59,6 +60,8 @@ describe("MapLibre presentation style policy", () => {
     expect(serialized).toContain("400000");
     expect(POWER_VOLTAGE_TIERS).toHaveLength(6);
     expect(POWER_VOLTAGE_TIERS.find((t) => t.voltage_bucket === "high_400")?.color).toBe("#a855f7");
+    expect(JSON.stringify(voltageLineWidth)).toContain("high_400");
+    expect(JSON.stringify(voltageLineWidth)).toContain("300000");
     expect(supportStyle("tower")).toEqual({ color: "#f97316", radius: 5 });
     expect(supportStyle("pole")).toEqual({ color: "#cbd5e1", radius: 3 });
   });

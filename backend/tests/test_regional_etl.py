@@ -325,3 +325,68 @@ def test_poland_tag_prefilter_and_pbf_download(
     assert requested_urls == [REGION_PRESETS["poland"].pbf_url]
     assert downloaded == tmp_path / "poland-latest.osm.pbf"
     assert downloaded.read_bytes() == b"PBF_MOCK_BYTES"
+
+
+def test_spatial_line_snapping_and_backup_power_topology(tmp_path: Path) -> None:
+    # Polygon substations whose representative_point() is inside, while lines stop at fence / nearby (~40m)
+    gpz_a = Polygon([(18.500, 50.100), (18.502, 50.100), (18.502, 50.102), (18.500, 50.102)])
+    gpz_b = Polygon([(18.540, 50.100), (18.542, 50.100), (18.542, 50.102), (18.540, 50.102)])
+    mv_sub = Polygon([(18.520, 50.100), (18.521, 50.100), (18.521, 50.101), (18.520, 50.101)])
+
+    features = [
+        RegionalOsmFeature(
+            "way", 1, {"power": "substation", "voltage": "110000", "name": "GPZ A"}, gpz_a
+        ),
+        RegionalOsmFeature(
+            "way", 2, {"power": "substation", "voltage": "110000", "name": "GPZ B"}, gpz_b
+        ),
+        RegionalOsmFeature(
+            "way", 3, {"power": "substation", "voltage": "20000", "name": "ST MV"}, mv_sub
+        ),
+        # Line from GPZ A fence -> intermediate junction -> MV sub boundary
+        RegionalOsmFeature(
+            "way",
+            10,
+            {"power": "line", "voltage": "110000"},
+            LineString([(18.5021, 50.101), (18.511, 50.101)]),
+        ),
+        RegionalOsmFeature(
+            "way",
+            11,
+            {"power": "line", "voltage": "20000"},
+            LineString([(18.51105, 50.10105), (18.5199, 50.1005)]),
+        ),
+        # Second line connecting MV sub boundary -> GPZ B fence (provides backup_power!)
+        RegionalOsmFeature(
+            "way",
+            12,
+            {"power": "line", "voltage": "20000"},
+            LineString([(18.5211, 50.1005), (18.5399, 50.101)]),
+        ),
+    ]
+
+    def fake_tippecanoe(**kwargs: object) -> None:
+        Path(str(kwargs["output_pmtiles"])).write_bytes(b"PMTiles\x03mock")
+
+    build_regional_bundle(
+        region_id="poland",
+        features=features,
+        output_dir=tmp_path,
+        tippecanoe_runner=fake_tippecanoe,
+        generated_at="2026-12-16T12:00:00Z",
+    )
+
+    edges_table = pq.read_table(tmp_path / "poland_edges.parquet")
+    rows = edges_table.to_pylist()
+    relations = {(r["src_id"], r["dst_id"], r["relation"]) for r in rows}
+
+    # Physical segments snapped to GPZ A, GPZ B, and ST MV (instead of failing on round(lon, 6))
+    assert any(r[0] == "osm:way:1" and r[2] == "line" for r in relations)
+    assert any(r[1] == "osm:way:2" and r[2] == "line" for r in relations)
+
+    # Derived feeds_mv + backup_power to MV substation (osm:way:3) from the two distinct GPZs
+    feeds_to_mv = [r for r in relations if r[1] == "osm:way:3" and r[2] == "feeds_mv"]
+    backups_to_mv = [r for r in relations if r[1] == "osm:way:3" and r[2] == "backup_power"]
+    assert len(feeds_to_mv) == 1
+    assert len(backups_to_mv) == 1
+    assert {feeds_to_mv[0][0], backups_to_mv[0][0]} == {"osm:way:1", "osm:way:2"}

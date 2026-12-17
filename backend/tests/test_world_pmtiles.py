@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import pytest
 from shapely.geometry import LineString, Point
 
 from geo_pipeline.regional_pbf import RegionalOsmFeature, parse_voltage_volts
-from geo_pipeline.world_pmtiles import build_world_pmtiles, classify_world_tags
+from geo_pipeline.world_pmtiles import (
+    build_world_pmtiles,
+    build_world_pmtiles_from_sources,
+    classify_world_tags,
+    parse_capacity_mw,
+)
+from geo_pipeline.world_sources import iter_world_sources_from_dir
 
 
 def test_parse_voltage_volts() -> None:
@@ -115,3 +122,117 @@ def test_build_world_pmtiles_real_tippecanoe(tmp_path: Path) -> None:
     assert out_path.exists()
     assert out_path.read_bytes()[:7] == b"PMTiles"
     assert summary["size_bytes"] == out_path.stat().st_size
+
+
+def test_classify_bess_and_data_centers_and_capacity() -> None:
+    assert classify_world_tags({"power": "storage", "name": "Zarnowiec BESS"}) == (
+        "power",
+        "bess",
+    )
+    assert classify_world_tags({"power": "plant", "plant:source": "battery"}) == (
+        "power",
+        "bess",
+    )
+    assert classify_world_tags({"building": "data_center", "name": "Equinix WA1"}) == (
+        "telecom",
+        "data_center",
+    )
+    assert classify_world_tags({"industrial": "data_center"}) == ("telecom", "data_center")
+
+    assert parse_capacity_mw("500 MW") == 500.0
+    assert parse_capacity_mw("1.5 GW") == 1500.0
+    assert parse_capacity_mw("2500 kW") == 2.5
+    assert parse_capacity_mw("invalid") is None
+
+
+def test_build_world_pmtiles_hybrid_sources_sqlite_fts_and_manifest(tmp_path: Path) -> None:
+    sources_dir = tmp_path / "sources"
+    sources_dir.mkdir()
+
+    (sources_dir / "telegeography_cables.geojson").write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"id": "c-1", "name": "MAREA", "owners": "Meta, Microsoft"},
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": [[-75.9, 36.8], [-3.0, 43.3]],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (sources_dir / "ourairports.csv").write_text(
+        "id,ident,type,name,latitude_deg,longitude_deg,iso_country,municipality,iata_code,gps_code,keywords\n"
+        "1,EPWA,large_airport,Warsaw Chopin Airport,52.1657,20.9671,PL,Warsaw,WAW,EPWA,Okecie\n"
+        "2,EPXX,small_airport,Tiny Field,52.0,20.0,PL,Nowhere,,,\n",
+        encoding="utf-8",
+    )
+    (sources_dir / "world_port_index.csv").write_text(
+        "World Port Index Number,Main Port Name,Country Code,Latitude,Longitude,Harbor Size\n"
+        "28510,Gdansk,PL,54.366667,18.666667,L\n",
+        encoding="utf-8",
+    )
+    (sources_dir / "global_power_plant_database.csv").write_text(
+        "country,country_long,name,gppd_idnr,capacity_mw,latitude,longitude,primary_fuel,owner\n"
+        "POL,Poland,Belchatow Power Station,WRI0001,5102.0,51.266,19.333,Coal,PGE\n",
+        encoding="utf-8",
+    )
+
+    records = list(iter_world_sources_from_dir(sources_dir))
+    assert len(records) == 4
+
+    def fake_tippecanoe(
+        *, layer_files: dict[str, Path], output_pmtiles: Path, min_zoom: int, max_zoom: int
+    ) -> None:
+        output_pmtiles.write_bytes(b"PMTiles\x03mock-hybrid")
+
+    out_pmtiles = tmp_path / "world_infra.pmtiles"
+    out_sqlite = tmp_path / "world_search.sqlite"
+    out_manifest = tmp_path / "world_manifest.json"
+
+    summary = build_world_pmtiles_from_sources(
+        sources_dir=sources_dir,
+        output_pmtiles=out_pmtiles,
+        output_sqlite=out_sqlite,
+        output_manifest=out_manifest,
+        tippecanoe_runner=fake_tippecanoe,
+    )
+
+    assert summary["layers"] == {"power": 1, "telecom": 1, "transport": 2}
+    assert summary["search_rows"] == 4
+    assert out_manifest.exists()
+    manifest_data = json.loads(out_manifest.read_text("utf-8"))
+    assert manifest_data["search_rows"] == 4
+
+    conn = sqlite3.connect(f"file:{out_sqlite}?mode=ro", uri=True)
+    try:
+        rows = conn.execute(
+            """
+            SELECT a.id, a.name, a.node_type, a.capacity_mw
+            FROM world_assets_fts f
+            JOIN world_assets a ON a.rowid = f.rowid
+            WHERE world_assets_fts MATCH 'Belchatow*'
+            """
+        ).fetchall()
+        assert len(rows) == 1
+        assert rows[0][0] == "wri:plant:WRI0001"
+        assert rows[0][3] == 5102.0
+
+        waw_rows = conn.execute(
+            """
+            SELECT a.id, a.name
+            FROM world_assets_fts f
+            JOIN world_assets a ON a.rowid = f.rowid
+            WHERE world_assets_fts MATCH 'WAW*'
+            """
+        ).fetchall()
+        assert len(waw_rows) == 1
+        assert waw_rows[0][0] == "oa:airport:EPWA"
+    finally:
+        conn.close()

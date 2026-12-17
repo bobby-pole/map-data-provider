@@ -58,7 +58,16 @@ def _dist_sq(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
     return (lon1 - lon2) ** 2 + (lat1 - lat2) ** 2
 
 
-def _extract_edge_identity(src_id: str, dst_id: str, row_idx: int) -> tuple[str, str]:
+def _extract_edge_identity(
+    src_id: str,
+    dst_id: str,
+    row_idx: int,
+    props: dict[str, Any] | None = None,
+) -> tuple[str, str]:
+    if props:
+        raw_edge_id = props.get("edge_id")
+        if isinstance(raw_edge_id, str) and raw_edge_id:
+            return raw_edge_id, raw_edge_id.rsplit(":", 1)[-1]
     for candidate in (src_id, dst_id):
         if candidate.endswith(":start"):
             edge_id = candidate[:-6]
@@ -218,6 +227,8 @@ def build_trace_index(
             rows = batch.to_pylist()
             edge_records: list[tuple[Any, ...]] = []
             for r in rows:
+                if r["relation"] in {"feeds", "feeds_mv", "backup_power"}:
+                    continue
                 row_idx += 1
                 geom = wkb.loads(r["geom_wkb"])
                 coords = list(geom.coords)
@@ -227,8 +238,8 @@ def build_trace_index(
                 end_lon, end_lat = float(coords[-1][0]), float(coords[-1][1])
                 start_gx, start_gy = _grid_cell(start_lon, start_lat)
                 end_gx, end_gy = _grid_cell(end_lon, end_lat)
-                edge_id, osm_id = _extract_edge_identity(r["src_id"], r["dst_id"], row_idx)
                 props = json.loads(r["props"]) if r.get("props") else {}
+                edge_id, osm_id = _extract_edge_identity(r["src_id"], r["dst_id"], row_idx, props)
                 geom_json = json.dumps(
                     {
                         "type": "LineString",

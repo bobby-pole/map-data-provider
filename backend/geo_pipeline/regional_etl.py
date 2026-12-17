@@ -28,6 +28,12 @@ from geo_pipeline.domains.sewer import category_for_osm_feature as sewer_categor
 from geo_pipeline.domains.telecom import category_for_osm_feature as telecom_category
 from geo_pipeline.domains.transport import category_for_osm_feature as transport_category
 from geo_pipeline.domains.water import category_for_osm_feature as water_category
+from geo_pipeline.regional_hexes import (
+    DEFAULT_H3_RESOLUTION,
+    PrgAreaRecord,
+    RegionalHexBuilder,
+    load_prg_geojson,
+)
 from geo_pipeline.regional_pbf import (
     OSM_ATTRIBUTION,
     OSM_LICENSE,
@@ -38,10 +44,15 @@ from geo_pipeline.regional_pbf import (
     RegionalOsmFeature,
     assert_osm_registry_eligible,
     load_pbf_features,
+    parse_voltage_volts,
     resolve_pbf_input,
     run_tippecanoe,
     sha256_file,
     stream_pbf_features,
+)
+from geo_pipeline.regional_topology import (
+    SpatialNodeSnapper,
+    derive_power_topology_edges,
 )
 
 REGIONAL_MANIFEST_SCHEMA_VERSION = "regional_manifest/v1"
@@ -220,6 +231,15 @@ def is_relevant_regional_tags(tags: dict[str, Any]) -> bool:
     return any(classifier(tags) is not None for _, classifier in _DOMAIN_CLASSIFIERS)
 
 
+def is_relevant_regional_or_building_tags(tags: dict[str, Any]) -> bool:
+    """Tag pre-filter including `building=*` centroids for H3 exposure counting."""
+
+    building_val = tags.get("building")
+    if isinstance(building_val, str) and building_val and building_val != "no":
+        return True
+    return is_relevant_regional_tags(tags)
+
+
 def _classify_feature(
     feature: RegionalOsmFeature,
 ) -> tuple[str, str, str, bool] | None:
@@ -307,6 +327,7 @@ class _StreamingRegionalWriter:
         output_dir: Path,
         stage_root: Path,
         batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
+        h3_resolution: int = DEFAULT_H3_RESOLUTION,
     ) -> None:
         self.region_id = region_id
         self.output_dir = output_dir
@@ -329,6 +350,8 @@ class _StreamingRegionalWriter:
         self.node_count = 0
         self.edge_count = 0
         self.node_coord_index: dict[tuple[str, tuple[float, float]], str] = {}
+        self.node_snapper = SpatialNodeSnapper()
+        self.hex_builder = RegionalHexBuilder(aoi_id=region_id, resolution=h3_resolution)
 
         self.min_lon = float("inf")
         self.min_lat = float("inf")
@@ -354,8 +377,17 @@ class _StreamingRegionalWriter:
     def consume(self, feature: RegionalOsmFeature) -> None:
         if feature.geometry.is_empty:
             return
+        building_tag = feature.tags.get("building")
+        has_building = isinstance(building_tag, str) and bool(building_tag) and building_tag != "no"
         classified = _classify_feature(feature)
         if classified is None:
+            if has_building:
+                rep_pt = (
+                    feature.geometry
+                    if feature.geometry.geom_type == "Point"
+                    else feature.geometry.representative_point()
+                )
+                self.hex_builder.add_building(float(rep_pt.x), float(rep_pt.y))
             return
         source_layer, domain, node_type, presentation_only = classified
         stable_id = feature.stable_id
@@ -398,6 +430,11 @@ class _StreamingRegionalWriter:
             for line in _iter_linestrings(feature.geometry):
                 if len(line.coords) < 2:
                     continue
+                self.hex_builder.add_corridor_line(
+                    domain=domain,
+                    relation=node_type,
+                    line=line,
+                )
                 self._edge_spool_handle.write(
                     json.dumps(
                         {
@@ -421,6 +458,18 @@ class _StreamingRegionalWriter:
         lon = float(rep_point.x)
         lat = float(rep_point.y)
         self.node_coord_index[(domain, _coord_key(lon, lat))] = stable_id
+        self.hex_builder.add_node(lon, lat, critical=bool(domain in CRITICAL_DOMAINS))
+        if has_building:
+            self.hex_builder.add_building(lon, lat)
+        self.node_snapper.add_node(
+            domain=domain,
+            stable_id=stable_id,
+            node_type=node_type,
+            tags=tags,
+            geom_4326=feature.geometry,
+            rep_lon=lon,
+            rep_lat=lat,
+        )
         self._node_batch.append(
             {
                 "id": stable_id,
@@ -446,8 +495,10 @@ class _StreamingRegionalWriter:
 
     def _write_edges_parquet(self) -> None:
         self._edge_spool_handle.close()
+        self.node_snapper.finalize()
         edges_writer = pq.ParquetWriter(self.edges_path, EDGES_SCHEMA, compression="zstd")
         edge_batch: list[dict[str, Any]] = []
+        power_segments: list[tuple[str, str, int | None]] = []
         try:
             with self.edge_spool_path.open("r", encoding="utf-8") as handle:
                 for raw_line in handle:
@@ -459,11 +510,28 @@ class _StreamingRegionalWriter:
                     if len(coords) < 2:
                         continue
                     domain = record["domain"]
-                    start_key = _coord_key(float(coords[0][0]), float(coords[0][1]))
-                    end_key = _coord_key(float(coords[-1][0]), float(coords[-1][1]))
-                    stable_id = record["stable_id"]
-                    src_id = self.node_coord_index.get((domain, start_key), f"{stable_id}:start")
-                    dst_id = self.node_coord_index.get((domain, end_key), f"{stable_id}:end")
+                    start_lon, start_lat = float(coords[0][0]), float(coords[0][1])
+                    end_lon, end_lat = float(coords[-1][0]), float(coords[-1][1])
+                    start_key = _coord_key(start_lon, start_lat)
+                    end_key = _coord_key(end_lon, end_lat)
+
+                    src_id = (
+                        self.node_coord_index.get((domain, start_key))
+                        or self.node_snapper.snap_endpoint(domain, start_lon, start_lat)
+                        or self.node_snapper.junction_id(domain, start_lon, start_lat)
+                    )
+                    dst_id = (
+                        self.node_coord_index.get((domain, end_key))
+                        or self.node_snapper.snap_endpoint(domain, end_lon, end_lat)
+                        or self.node_snapper.junction_id(domain, end_lon, end_lat)
+                    )
+                    props_dict = json.loads(record["props"])
+                    props_dict["edge_id"] = record["stable_id"]
+                    if domain == "power":
+                        power_segments.append(
+                            (src_id, dst_id, parse_voltage_volts(props_dict.get("voltage")))
+                        )
+
                     edge_batch.append(
                         {
                             "src_id": src_id,
@@ -475,7 +543,7 @@ class _StreamingRegionalWriter:
                             "geom_wkt": wkt.dumps(line),
                             "source": OSM_SOURCE_NAME,
                             "source_confidence": OSM_SOURCE_CONFIDENCE,
-                            "props": record["props"],
+                            "props": json.dumps(props_dict, ensure_ascii=False),
                         }
                     )
                     self.edge_count += 1
@@ -484,6 +552,17 @@ class _StreamingRegionalWriter:
                             pa.Table.from_pylist(edge_batch, schema=EDGES_SCHEMA)
                         )
                         edge_batch.clear()
+
+            for topo_edge in derive_power_topology_edges(
+                snapper=self.node_snapper,
+                power_segments=power_segments,
+            ):
+                edge_batch.append(topo_edge)
+                self.edge_count += 1
+                if len(edge_batch) >= self.batch_size:
+                    edges_writer.write_table(pa.Table.from_pylist(edge_batch, schema=EDGES_SCHEMA))
+                    edge_batch.clear()
+
             if edge_batch or self.edge_count == 0:
                 edges_writer.write_table(pa.Table.from_pylist(edge_batch, schema=EDGES_SCHEMA))
         finally:
@@ -495,6 +574,8 @@ class _StreamingRegionalWriter:
         tippecanoe_runner: Callable[..., None] | None = None,
         generated_at: str | None = None,
         bbox: Sequence[float] | None = None,
+        prg_records: Iterable[PrgAreaRecord] = (),
+        worldpop_raster: Path | None = None,
     ) -> dict[str, Any]:
         for handle in self._layer_handles.values():
             handle.close()
@@ -592,6 +673,33 @@ class _StreamingRegionalWriter:
             "pmtiles_layers": pmtiles_layers,
         }
 
+        hex_summary = self.hex_builder.write_parquets(
+            output_dir=self.output_dir,
+            prg_records=prg_records,
+            worldpop_raster=worldpop_raster,
+        )
+        manifest["artifacts"]["hexes"] = {
+            "path": hex_summary["hexes_path"].name,
+            "url": f"/api/regions/{self.region_id}/artifacts/{hex_summary['hexes_path'].name}",
+            "sha256": sha256_file(hex_summary["hexes_path"]),
+            "size_bytes": hex_summary["hexes_path"].stat().st_size,
+            "row_count": hex_summary["hex_count"],
+        }
+        manifest["artifacts"]["hex_edges"] = {
+            "path": hex_summary["hex_edges_path"].name,
+            "url": f"/api/regions/{self.region_id}/artifacts/{hex_summary['hex_edges_path'].name}",
+            "sha256": sha256_file(hex_summary["hex_edges_path"]),
+            "size_bytes": hex_summary["hex_edges_path"].stat().st_size,
+            "row_count": hex_summary["hex_edge_count"],
+        }
+        manifest["artifacts"]["prg"] = {
+            "path": hex_summary["prg_path"].name,
+            "url": f"/api/regions/{self.region_id}/artifacts/{hex_summary['prg_path'].name}",
+            "sha256": sha256_file(hex_summary["prg_path"]),
+            "size_bytes": hex_summary["prg_path"].stat().st_size,
+            "row_count": hex_summary["prg_count"],
+        }
+
         manifest_path = self.output_dir / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", "utf-8")
         return manifest
@@ -637,17 +745,25 @@ def build_regional_bundle(
     generated_at: str | None = None,
     bbox: Sequence[float] | None = None,
     batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
+    h3_resolution: int = DEFAULT_H3_RESOLUTION,
+    prg_records: Iterable[PrgAreaRecord] = (),
+    prg_geojson: Path | None = None,
+    worldpop_raster: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate `{region}_infra.pmtiles`, `{region}_nodes.parquet`, `{region}_edges.parquet`, and `manifest.json`."""
+    """Generate `{region}_infra.pmtiles`, Parquet graph/hex/PRG tables, and `manifest.json`."""
 
     assert_osm_registry_eligible()
     output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_prg = list(prg_records)
+    if not resolved_prg and prg_geojson is not None and prg_geojson.exists():
+        resolved_prg = load_prg_geojson(prg_geojson)
     with tempfile.TemporaryDirectory(prefix="mdq-regional-stage-") as stage_dir:
         writer = _StreamingRegionalWriter(
             region_id=region_id,
             output_dir=output_dir,
             stage_root=Path(stage_dir),
             batch_size=batch_size,
+            h3_resolution=h3_resolution,
         )
         for feature in features:
             writer.consume(feature)
@@ -655,6 +771,8 @@ def build_regional_bundle(
             tippecanoe_runner=tippecanoe_runner,
             generated_at=generated_at,
             bbox=bbox,
+            prg_records=resolved_prg,
+            worldpop_raster=worldpop_raster,
         )
 
 
@@ -668,22 +786,32 @@ def build_regional_bundle_from_pbf(
     bbox: Sequence[float] | None = None,
     batch_size: int = DEFAULT_PARQUET_BATCH_SIZE,
     osmium_idx: str = "flex_mem",
+    h3_resolution: int = DEFAULT_H3_RESOLUTION,
+    prg_geojson: Path | None = None,
+    worldpop_raster: Path | None = None,
+    count_buildings: bool = True,
 ) -> dict[str, Any]:
     """Stream `.osm.pbf` directly into regional PMTiles + Parquet artifacts with bounded RAM."""
 
     assert_osm_registry_eligible()
     output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_prg = load_prg_geojson(prg_geojson) if prg_geojson and prg_geojson.exists() else []
     with tempfile.TemporaryDirectory(prefix="mdq-regional-stage-") as stage_dir:
         writer = _StreamingRegionalWriter(
             region_id=region_id,
             output_dir=output_dir,
             stage_root=Path(stage_dir),
             batch_size=batch_size,
+            h3_resolution=h3_resolution,
         )
         stream_pbf_features(
             pbf_path,
             writer.consume,
-            tag_filter=is_relevant_regional_tags,
+            tag_filter=(
+                is_relevant_regional_or_building_tags
+                if count_buildings
+                else is_relevant_regional_tags
+            ),
             key_filter=REGIONAL_RELEVANT_TAG_KEYS,
             osmium_idx=osmium_idx,
         )
@@ -691,6 +819,8 @@ def build_regional_bundle_from_pbf(
             tippecanoe_runner=tippecanoe_runner,
             generated_at=generated_at,
             bbox=bbox,
+            prg_records=resolved_prg,
+            worldpop_raster=worldpop_raster,
         )
 
 
@@ -739,6 +869,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="flex_mem",
         help="pyosmium node location index type (default: flex_mem)",
     )
+    parser.add_argument(
+        "--h3-resolution",
+        type=int,
+        default=DEFAULT_H3_RESOLUTION,
+        help=f"H3 hex resolution for exposure aggregation (default: {DEFAULT_H3_RESOLUTION})",
+    )
+    parser.add_argument(
+        "--prg-geojson",
+        type=Path,
+        default=None,
+        help="Optional PRG powiat/gmina GeoJSON path for administrative mapping",
+    )
+    parser.add_argument(
+        "--worldpop-raster",
+        type=Path,
+        default=None,
+        help="Optional WorldPop GeoTIFF path for population sampling per H3 hex",
+    )
+    parser.add_argument(
+        "--no-count-buildings",
+        action="store_true",
+        help="Skip OSM building=* centroid counting during PBF streaming",
+    )
     args = parser.parse_args(argv)
 
     pbf_path = resolve_pbf_input(
@@ -755,6 +908,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_dir=args.output_dir,
         batch_size=args.batch_size,
         osmium_idx=args.osmium_idx,
+        h3_resolution=args.h3_resolution,
+        prg_geojson=args.prg_geojson,
+        worldpop_raster=args.worldpop_raster,
+        count_buildings=not args.no_count_buildings,
     )
     print(
         json.dumps(

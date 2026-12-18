@@ -8,7 +8,7 @@ dependencies = [
     "osmnx>=2.0.0",
     "pyarrow>=20.0.0",
     "mapbox-vector-tile==2.2.0",
-    "pmtiles==3.4.1",
+    "pmtiles==3.8.2",
     "h3>=4.5.1",
     "rasterio>=1.5.2",
 ]

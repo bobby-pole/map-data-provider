@@ -7,7 +7,7 @@ dependencies = [
     "geopandas>=1.0.0",
     "osmnx>=2.0.0",
     "pyarrow>=20.0.0",
-    "mapbox-vector-tile==2.2.0",
+    "mapbox-vector-tile==2.3.0",
     "pmtiles==3.4.1",
     "h3>=4.5.1",
     "rasterio>=1.5.2",

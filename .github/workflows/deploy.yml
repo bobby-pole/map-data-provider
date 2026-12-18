@@ -83,25 +83,13 @@ jobs:
       packages: read
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Copy Docker Compose configuration to VPS
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          source: "docker-compose.prod.yml"
-          target: "${{ secrets.VPS_DEPLOY_DIR }}"
-
       - name: Deploy via SSH
         uses: appleboy/ssh-action@v1.2.1
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_SHA: ${{ github.sha }}
           DEMO_BUNDLE_ID: ${{ secrets.VPS_DEMO_BUNDLE_ID }}
-          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR }}
+          DEPLOY_DIR: ${{ secrets.VPS_DEPLOY_DIR || '/opt/apps/map-data-provider' }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
@@ -110,64 +98,13 @@ jobs:
           script: |
             set -e
 
-            # Login to GHCR to pull image
-            echo "$GHCR_TOKEN" | docker login ghcr.io -u bobby-pole --password-stdin
-
             test -n "$DEPLOY_DIR"
-            cd "$DEPLOY_DIR"
-            mkdir -p data/prepared data/reviews data/runtime data/regions data/bundle/rybnik_35km
-
-            # Keep the running image and the two newest rollback candidates, then
-            # remove only older images from this application. This runs before
-            # the pull so a new multi-gigabyte image cannot exhaust the root
-            # filesystem while the previous image is still present.
-            active_image_id="$(docker inspect --format '{{.Image}}' map-data-provider-prod 2>/dev/null || true)"
-            keep_image_ids="$(docker image ls --no-trunc ghcr.io/bobby-pole/map-data-provider --format '{{.ID}} {{.CreatedAt}}' | sort -k2,3r | awk 'NR <= 2 {print $1}')"
-            for image_id in $(docker image ls --no-trunc -q ghcr.io/bobby-pole/map-data-provider | sort -u); do
-              if [ "$image_id" = "$active_image_id" ] || printf '%s\n' "$keep_image_ids" | grep -Fxq "$image_id"; then
-                continue
-              fi
-              docker image rm "$image_id"
-            done
-            # Runtime cache is explicitly ephemeral; remove stale entries and
-            # old unused BuildKit cache without touching prepared/bundle data.
-            find data/prepared -mindepth 1 -maxdepth 1 -type d -name '.bootstrap_stage_*' -mmin +60 -exec rm -rf -- {} +
-            find data/runtime -type f -mtime +7 -delete
-            find data/runtime -mindepth 1 -type d -empty -delete
-            docker builder prune --force --filter "until=168h"
-            available_kb="$(df -Pk / | awk 'NR == 2 {print $4}')"
-            if [ -z "$available_kb" ] || [ "$available_kb" -lt 2097152 ]; then
-              echo "Less than 2 GiB is available on the VPS after safe cleanup; refusing image pull."
-              exit 1
-            fi
-
-            # Prepare only mutable state directories. The externally uploaded
-            # bundle is intentionally not chowned or chmodded during deploy.
-            chown -R 1001:1001 "$DEPLOY_DIR/data/prepared" "$DEPLOY_DIR/data/reviews" "$DEPLOY_DIR/data/runtime"
-            chmod -R u=rwX,g=rX,o= "$DEPLOY_DIR/data/prepared" "$DEPLOY_DIR/data/reviews" "$DEPLOY_DIR/data/runtime"
             test -n "$DEMO_BUNDLE_ID"
-            test -f data/bundle/rybnik_35km/demo_bundle_manifest.json
+            cd "$DEPLOY_DIR"
 
             # Set immutable image tag
-            echo "MDQ_IMAGE_TAG=${GITHUB_SHA}" > .env
-            echo "MDQ_DEMO_BUNDLE_ID=${DEMO_BUNDLE_ID}" >> .env
+            printf 'MDQ_IMAGE_TAG=%s\nMDQ_DEMO_BUNDLE_ID=%s\n' "$GITHUB_SHA" "$DEMO_BUNDLE_ID" > .env
+            chmod 600 .env
 
-            # Pull and restart container
-            docker compose -f docker-compose.prod.yml pull
-            docker logout ghcr.io
-            docker compose -f docker-compose.prod.yml up -d
-
-            # Health check with retry (up to 60s)
-            for i in $(seq 1 12); do
-              if curl --silent --fail http://127.0.0.1:3001/api/health; then
-                echo "Health check passed"
-                break
-              fi
-              if [ "$i" -eq 12 ]; then
-                echo "Health check failed after 60s"
-                docker logs map-data-provider-prod --tail 30
-                exit 1
-              fi
-              echo "Waiting for app... ($i/12)"
-              sleep 5
-            done
+            # Cleanup, pull, restart, and health-check via root deploy wrapper
+            printf '%s\n' "$GHCR_TOKEN" | sudo /usr/local/sbin/deploy-app.sh map-data-provider

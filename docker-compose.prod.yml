@@ -27,6 +27,8 @@ services:
       - ./data/regions:/app/data/regions:ro
       - ./data/bundle/rybnik_35km:/app/data/bundle/rybnik_35km:ro
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     logging:
       driver: json-file
       options:

@@ -1,5 +1,5 @@
 # --- Stable CPython runtime for the production Node image ---
-FROM python:3.14.10-slim-bookworm AS python-runtime
+FROM python:3.15.3-slim-bookworm AS python-runtime
 
 # --- STAGE 1: Build Frontend (React 19 + MapLibre + Vite) ---
 FROM node:22-bookworm-slim AS build-frontend

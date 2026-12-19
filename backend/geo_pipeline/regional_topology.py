@@ -138,15 +138,18 @@ def derive_power_topology_edges(
     snapper: SpatialNodeSnapper,
     power_segments: list[tuple[str, str, int | None]],
     max_hops: int = 12,
+    max_backup_roots: int = 2,
 ) -> list[dict[str, Any]]:
-    """Derive `feeds`, `feeds_mv`, and `backup_power` edges along stitched power line segments."""
+    """Derive `feeds`, `feeds_mv`, and bounded `backup_power` edges along stitched power segments."""
+    if max_backup_roots < 0:
+        raise ValueError(f"max_backup_roots must be >= 0, got {max_backup_roots}")
 
-    adj: dict[str, list[tuple[str, int | None]]] = defaultdict(list)
+    adj_sets: dict[str, set[tuple[str, int | None]]] = defaultdict(set)
     for src_id, dst_id, volts in power_segments:
         if src_id == dst_id:
             continue
-        adj[src_id].append((dst_id, volts))
-        adj[dst_id].append((src_id, volts))
+        adj_sets[src_id].add((dst_id, volts))
+        adj_sets[dst_id].add((src_id, volts))
 
     power_nodes = snapper.all_domain_nodes("power")
     gpz_roots = sorted(
@@ -167,33 +170,51 @@ def derive_power_topology_edges(
     if not gpz_roots:
         return []
 
-    # Multi-source BFS to assign primary root_gpz_id and detect secondary backup feeds
+    # Multi-source BFS storing exact primary (hops, root_id) + bounded top-k secondary backups
     primary_root: dict[str, tuple[int, str]] = {}
-    secondary_roots: dict[str, set[str]] = defaultdict(set)
+    secondary_roots: dict[str, dict[str, int]] = defaultdict(dict)
     queue: deque[tuple[str, str, int]] = deque()
     for root_id in gpz_roots:
         primary_root[root_id] = (0, root_id)
         queue.append((root_id, root_id, 0))
+
+    def _record_backup(node_id: str, cand_root: str, cand_hops: int) -> bool:
+        if max_backup_roots == 0:
+            return False
+        sec = secondary_roots[node_id]
+        prev_h = sec.get(cand_root)
+        if prev_h is not None and cand_hops >= prev_h:
+            return False
+        sec[cand_root] = cand_hops
+        if len(sec) > max_backup_roots:
+            # Evict the worst (largest hops, then lexicographically largest root_id)
+            worst_root = max(sec.items(), key=lambda item: (item[1], item[0]))[0]
+            del sec[worst_root]
+            return worst_root != cand_root
+        return True
 
     visited_per_root: set[tuple[str, str]] = {(r, r) for r in gpz_roots}
     while queue:
         curr, root_id, hops = queue.popleft()
         if hops >= max_hops:
             continue
-        for nxt, _ in adj.get(curr, ()):
+        for nxt, _ in adj_sets.get(curr, ()):
             state = (nxt, root_id)
             if state in visited_per_root:
                 continue
             visited_per_root.add(state)
             next_hops = hops + 1
             existing = primary_root.get(nxt)
+            should_enqueue = False
             if existing is None or (next_hops, root_id) < existing:
                 if existing is not None and existing[1] != root_id:
-                    secondary_roots[nxt].add(existing[1])
+                    _record_backup(nxt, existing[1], existing[0])
                 primary_root[nxt] = (next_hops, root_id)
+                should_enqueue = True
             elif existing[1] != root_id:
-                secondary_roots[nxt].add(root_id)
-            queue.append((nxt, root_id, next_hops))
+                should_enqueue = _record_backup(nxt, root_id, next_hops)
+            if should_enqueue:
+                queue.append((nxt, root_id, next_hops))
 
     derived_edges: list[dict[str, Any]] = []
     seen_pairs: set[tuple[str, str, str]] = set()
@@ -237,7 +258,11 @@ def derive_power_topology_edges(
                         }
                     )
 
-        for backup_root_id in sorted(secondary_roots.get(nid, ())):
+        top_backups = sorted(
+            secondary_roots.get(nid, {}).items(),
+            key=lambda item: (item[1], item[0]),
+        )[: max(0, max_backup_roots)]
+        for backup_root_id, _ in top_backups:
             if backup_root_id == nid:
                 continue
             b_node = snapper.get_node(backup_root_id)

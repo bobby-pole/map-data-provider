@@ -318,31 +318,31 @@ class RegionalHexBuilder:
 
 
 def _sample_worldpop_for_cells(raster_path: Path, cells: list[str]) -> dict[str, float]:
-    """Sum WorldPop raster pixel values falling within each H3 hex bounding box."""
+    """Assign each valid WorldPop raster pixel center to its single exact H3 cell (no bbox double-count)."""
+    import numpy as np
+    from pyproj import Transformer
 
-    pop_by_cell: dict[str, float] = {}
+    target_set = set(cells)
+    if not target_set:
+        return {}
+    resolution = h3.get_resolution(cells[0])
+    pop_by_cell: dict[str, float] = defaultdict(float)
     with rasterio.open(raster_path) as src:
         band = src.read(1)
-        nodata = src.nodata
-        height, width = band.shape
-        for h3_id in cells:
-            poly = _h3_polygon(h3_id)
-            minx, miny, maxx, maxy = poly.bounds
-            row_top, col_left = src.index(minx, maxy)
-            row_bot, col_right = src.index(maxx, miny)
-            r0 = max(0, min(row_top, row_bot))
-            r1 = min(height, max(row_top, row_bot) + 1)
-            c0 = max(0, min(col_left, col_right))
-            c1 = min(width, max(col_left, col_right) + 1)
-            if r0 >= r1 or c0 >= c1:
-                pop_by_cell[h3_id] = 0.0
-                continue
-            window = band[r0:r1, c0:c1]
-            total = 0.0
-            for val in window.flat:
-                fval = float(val)
-                if math.isnan(fval) or (nodata is not None and fval == float(nodata)) or fval <= 0:
-                    continue
-                total += fval
-            pop_by_cell[h3_id] = total
-    return pop_by_cell
+        mask = np.isfinite(band) & (band > 0)
+        if src.nodata is not None and np.isfinite(src.nodata):
+            mask &= ~np.isclose(band, np.asarray(src.nodata, dtype=band.dtype), rtol=0.0, atol=1e-6)
+        rows, cols = np.nonzero(mask)
+        if rows.size == 0:
+            return {hid: 0.0 for hid in cells}
+        transform = src.transform
+        lons, lats = transform @ (cols + 0.5, rows + 0.5)
+        if src.crs is not None and src.crs.to_epsg() != 4326:
+            transformer = Transformer.from_crs(src.crs, "EPSG:4326", always_xy=True)
+            lons, lats = transformer.transform(lons, lats)
+        vals = band[rows, cols]
+        for lon, lat, fval in zip(lons.tolist(), lats.tolist(), vals.tolist()):
+            hid = h3.latlng_to_cell(lat, lon, resolution)
+            if hid in target_set:
+                pop_by_cell[hid] += float(fval)
+    return {hid: float(pop_by_cell.get(hid, 0.0)) for hid in cells}

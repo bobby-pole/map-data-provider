@@ -2,7 +2,7 @@
 FROM python:3.14.10-slim-bookworm AS python-runtime
 
 # --- STAGE 1: Build Frontend (React 19 + MapLibre + Vite) ---
-FROM node:22-bookworm-slim AS build-frontend
+FROM node:26-bookworm-slim AS build-frontend
 
 WORKDIR /app
 RUN npm install -g pnpm@11
@@ -15,7 +15,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 RUN pnpm run build
 
 # --- STAGE 2: Build Backend Node (Express + TypeScript) ---
-FROM node:22-bookworm-slim AS build-backend-node
+FROM node:26-bookworm-slim AS build-backend-node
 
 WORKDIR /app
 RUN npm install -g pnpm@11
@@ -28,7 +28,7 @@ RUN pnpm install --frozen-lockfile --ignore-scripts
 RUN pnpm run build
 
 # --- STAGE 3: Production Image (Node + Python Geospatial Runtime) ---
-FROM node:22-bookworm-slim AS production
+FROM node:26-bookworm-slim AS production
 
 WORKDIR /app
 
